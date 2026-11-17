@@ -229,6 +229,11 @@ def pigit(args: Namespace, _) -> None:
         total_size, diff_result, invalids = Counter(
             saved_dir=COUNTER_DIR_PATH, show_invalid=config.counter.show_invalid
         ).diff_count(path, config.counter.use_gitignore)
+        # A fresh repository, or one whose files are all ignored, counts
+        # nothing: the table below sizes its columns from the rows.
+        if not diff_result:
+            console.echo(" No countable files.")
+            return None
         if config.counter.format == "simple":
             for k, v in diff_result.items():
                 print(f"::{k}  (files:{v[FILES_NUM]:,} | lines:{v[LINES_NUM]:,})")

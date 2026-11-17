@@ -60,3 +60,21 @@ def test_counter_nerd_glyph_when_icons_on() -> None:
     texts = _run_count(icons="on")
     joined = "\n".join(texts)
     assert resolve_icon(True, "Python") in joined
+
+
+def test_counter_reports_an_empty_repository_instead_of_crashing() -> None:
+    """A fresh repo has no rows for the table to size its columns from."""
+    ctx = SimpleNamespace(config=MagicMock(), git_api=MagicMock())
+    ctx.config.get.return_value = _config(icons="off")
+    echo = MagicMock()
+    counter = MagicMock()
+    counter.diff_count.return_value = ("0.00byte", {}, [])
+    with (
+        patch("pigit.entry.ctx", ctx),
+        patch("pigit.termui.cli_output.get_console", return_value=MagicMock(echo=echo)),
+        patch("pigit.ext.lcstat.Counter", return_value=counter),
+    ):
+        pigit.main(["--count", "."])
+
+    texts = [call.args[0] for call in echo.call_args_list if call.args]
+    assert any("No countable files" in text for text in texts)
