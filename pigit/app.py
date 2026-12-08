@@ -99,6 +99,13 @@ from .session_history import (
     rewind_head,
 )
 from .config_data import AppConfig
+from .workspace import WorkspaceSnapshots, first_usable_repo
+from .workspace_config import WorkspaceConfig
+
+#: Path name appended to a workspace root whose members are all unusable.
+#: ``confirm_repo("")`` falls back to the current directory, so an empty string
+#: cannot mean "bind nothing" — this path never is a repository, so it does.
+_EMPTY_WORKSPACE_SENTINEL = ".pigit-workspace-empty"
 
 # Chrome heights in rows. The layout heights (build_root) and the
 # top_chrome_pad / bottom_chrome_pad (setup_root) derive from these
@@ -192,16 +199,24 @@ class PigitApplication(Application):
         git_api: GitApi | None = None,
         managed_repos: ManagedRepos | None = None,
         config: AppConfig,
+        workspace: WorkspaceConfig | None = None,
     ) -> None:
         super().__init__(input_takeover=True)
         set_theme(THEME)
         self._git_api = git_api or GitApi()
         self._managed_repos = managed_repos
+        #: Workspace mode: member repos replace the cwd as the repo source.
+        self._workspace = workspace
+        self._snapshots = (
+            WorkspaceSnapshots(workspace, self._git_api.executor)
+            if workspace is not None
+            else None
+        )
         # Undo stack must exist before RepoSession.build (Status/Branch VMs).
         self._session_history = SessionHistory(max_items=100, max_memory_mb=50)
         self._session = RepoSession.build(
             self._git_api,
-            None,
+            self._initial_repo_path(),
             self._session_history,
             commit_log_limit=config.commit_log_limit,
         )
@@ -290,6 +305,32 @@ class PigitApplication(Application):
         self._diff_preview_wanted = config.diff_preview_default
         self._log_graph_wanted = config.log_graph_default
         self._preview_unsub: Callable[[], None] | None = None
+
+    def _initial_repo_path(self) -> str | None:
+        """Path the first session opens.
+
+        Returns:
+            The workspace's first usable repository, ``None`` to discover from
+            the current directory (single-repo mode), or a sentinel path that
+            cannot be a repository when no member is usable — which leaves the
+            session unbound so :meth:`run` can explain what to fix.
+        """
+        if self._workspace is None:
+            return None
+        usable = first_usable_repo(self._workspace, self._git_api)
+        if usable:
+            return usable
+        return os.path.join(self._workspace.root, _EMPTY_WORKSPACE_SENTINEL)
+
+    @property
+    def _workspace_switcher_repos(self) -> dict[str, dict]:
+        """Switcher rows for the workspace, before any git probe has run."""
+        if self._workspace is None:
+            return {}
+        return {
+            repo.name: {"path": repo.path, "meta": {}}
+            for repo in self._workspace.repos
+        }
 
     def build_root(self) -> Component:
         footer = AppFooter(theme=THEME, id="footer")
@@ -1211,8 +1252,12 @@ class PigitApplication(Application):
 
         When search/overlays capture keys, ``@`` may be unreachable — use the
         Header RepoSlot click path instead (R6).
+
+        In workspace mode the sheet lists the workspace's own members instead of
+        the global managed list: ``@`` must not silently walk the user out of
+        the workspace they started in.
         """
-        if self._managed_repos is None:
+        if self._managed_repos is None and self._workspace is None:
             show_toast(
                 NO_MANAGED_REPOS_MSG,
                 duration=2.5,
@@ -1223,6 +1268,10 @@ class PigitApplication(Application):
             RepoSwitcherSheet,
             build_repo_switcher_entries,
         )
+
+        if self._workspace is not None:
+            self._open_workspace_switcher(RepoSwitcherSheet, build_repo_switcher_entries)
+            return
 
         # Open instantly with the stored branch list, then refresh the meta in
         # the background — a synchronous full refresh (several git probes per
@@ -1265,6 +1314,46 @@ class PigitApplication(Application):
                     cwd=self._repo_path,
                 )
             )
+
+        run_async(refresh_worker, apply_refresh)
+
+    def _open_workspace_switcher(self, sheet_cls, build_entries) -> None:
+        """Open the repo switcher over the workspace's own members.
+
+        Rows render from :meth:`WorkspaceSnapshots.as_managed_map` so the
+        existing row formatter is reused verbatim; the first paint shows paths
+        only, because probing N repositories must not run on the UI thread.
+        """
+        panel = sheet_cls(
+            entries=build_entries(
+                self._workspace_switcher_repos,
+                current_path=self._repo_path,
+                cwd="",
+            ),
+            on_switch=self._switch_repo,
+            on_toggle_mode=self.open_worktree_picker,
+        )
+        sheet = show_sheet(
+            panel,
+            title_core=sheet_core("Switch workspace repo"),
+            edge="bottom",
+            edge_fg=THEME.fg_accent,
+        )
+
+        snapshots = self._snapshots
+        if snapshots is None:
+            return
+        token = self._repo_token
+
+        def refresh_worker() -> dict[str, dict]:
+            return snapshots.as_managed_map()
+
+        def apply_refresh(repos: dict[str, dict]) -> None:
+            if token is not self._repo_token:
+                return  # repo switched under the refresh
+            if sheet is None or not sheet.open:
+                return  # switcher closed or replaced before the refresh landed
+            panel.set_entries(build_entries(repos, current_path=self._repo_path, cwd=""))
 
         run_async(refresh_worker, apply_refresh)
 
@@ -2237,8 +2326,37 @@ class PigitApplication(Application):
         """Delegate to MergeWorkflow.continue_merge()."""
         self._merge_workflow.continue_merge()
 
+    def _report_unusable_workspace(self) -> None:
+        """Explain why a workspace could not produce a repository to open.
+
+        A silently empty TUI is the worst outcome here: every member is listed
+        with the reason git gave, so a typo in the config file and a directory
+        nobody ran ``git init`` in are told apart without reading logs. Paths go
+        through ``echo_plain`` because markup would eat any ``@`` in them.
+        """
+        workspace = self._workspace
+        if workspace is None:
+            return
+        console = Console()
+        console.echo("@bold(@red(fatal:)) no usable repository in workspace")
+        console.echo_plain(f"  workspace: {workspace.root}")
+        console.echo_plain(f"  config:    {workspace.path}")
+        console.echo_plain("")
+        states = self._snapshots.probe() if self._snapshots is not None else []
+        for state in states:
+            reason = state.error or state.state
+            console.echo_plain(f"  {state.name:<16} {reason:<30} {state.path}")
+        console.echo_plain("")
+        console.echo(
+            "@dim(Fix @green([workspace].repos) in the config file,"
+            " or run @green(git init) in one of the listed paths.)"
+        )
+
     def run(self):
         if not self._repo_path:
+            if self._workspace is not None:
+                self._report_unusable_workspace()
+                return
             Console().echo(
                 "@bold(@red(fatal:)) not a git repository"
                 " (or any of the parent directories): .git\n"
