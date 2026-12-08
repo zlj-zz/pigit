@@ -1,17 +1,25 @@
 """
 Module: tests/app/test_app_workspace.py
-Description: Workspace-mode wiring in the app, the switcher, and the startup hook.
+Description: Workspace-mode wiring: startup, unusable config, switcher, overview tab.
 Author: Zev
 Date: 2026-12-08
 """
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from unittest.mock import MagicMock, Mock, patch
+
+import pytest
 
 from pigit.app import PigitApplication
 from pigit.config_data import AppConfig
 from pigit.workspace_config import WorkspaceConfig, WorkspaceRepo
+
+needs_git = pytest.mark.skipif(
+    shutil.which("git") is None, reason="git is required for this test"
+)
 
 
 def _git_api(roots: dict[str, str] | None = None):
@@ -214,3 +222,119 @@ def test_switcher_refresh_is_dropped_after_a_repo_switch():
     captured["apply"]({"api": {"path": "/repo/api", "meta": {"branch": "main"}}})
 
     sheet_cls.return_value.set_entries.assert_not_called()
+
+
+# ---- the overview page as a tab ----
+
+
+def _mounted(tmp_path, workspace: WorkspaceConfig | None):
+    """Build the app tree over a real repository, without starting the loop.
+
+    A real ``GitApi`` is used because the panels' ``mount`` loads their lists
+    synchronously; the workspace only decides which repository that is.
+    """
+    from pigit.git.api import GitApi
+    from pigit.termui._runtime_context import RuntimeContext, _runtime_ctx
+    from pigit.termui.root import ComponentRoot
+
+    repo = tmp_path / "api"
+    repo.mkdir()
+    for command in (
+        ("init", "-q"),
+        ("symbolic-ref", "HEAD", "refs/heads/main"),
+        ("commit", "-q", "--allow-empty", "-m", "init"),
+    ):
+        result = subprocess.run(
+            ["git", "-c", "user.email=t@example.com", "-c", "user.name=T", *command],
+            cwd=str(repo),
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 0, result.stderr
+    repo = repo.resolve()
+
+    ctx = RuntimeContext()
+    token = _runtime_ctx.set(ctx)
+    try:
+        with patch("pigit.app.first_usable_repo", return_value=str(repo)):
+            app = PigitApplication(
+                git_api=GitApi(),
+                managed_repos=Mock(),
+                config=AppConfig(repo_observe=False, icons="off"),
+                workspace=workspace,
+            )
+            app._repo_path = app._repo_path or str(repo)
+        body = app.build_root()
+        root = ComponentRoot(
+            body,
+            ctx.registry,
+            event_bus=app._event_bus,
+            key_handlers=app._key_handlers,
+        )
+        ctx.overlay_host = root
+        ctx.focus_manager = root._focus_manager
+        root._app_on_event = app.on_event
+        app._root = root
+        root.mount()
+        root.resize((92, 24))
+    finally:
+        _runtime_ctx.reset(token)
+    return app
+
+
+@needs_git
+def test_workspace_mode_adds_the_overview_page_as_tab_six(tmp_path):
+    app = _mounted(tmp_path, _workspace(api=str(tmp_path / "api")))
+    app.goto_workspace()
+
+    assert app._workspace_panel is not None
+    assert app._workspace_panel.is_mounted() is True
+    assert app._workspace_panel.tab_key == "6"
+    assert len(app._panel_ring()) == 6
+    assert app._panel_ring()[-1] is app._workspace_panel
+
+
+@needs_git
+def test_single_repo_mode_keeps_five_pages(tmp_path):
+    app = _mounted(tmp_path, None)
+
+    assert app._workspace_panel is None
+    assert len(app._panel_ring()) == 5
+
+
+@needs_git
+def test_goto_workspace_needs_a_workspace(tmp_path):
+    app = _mounted(tmp_path, None)
+    app._tab_view.route_to("status")
+
+    app.goto_workspace()  # must not raise, and must not move the page
+
+    assert app._tab_view.visible is app._status_panel
+
+
+@needs_git
+def test_goto_workspace_routes_to_the_overview(tmp_path):
+    app = _mounted(tmp_path, _workspace(api=str(tmp_path / "api")))
+    app._tab_view.route_to("status")
+
+    app.goto_workspace()
+
+    assert app._tab_view.visible is app._workspace_panel
+
+
+@needs_git
+def test_entering_the_repo_that_is_already_open_does_not_rebuild_it(tmp_path):
+    """The overview opens on the live repo; rebuilding it would dispose the
+    session, drop every open sheet and lose the panel state."""
+    app = _mounted(tmp_path, _workspace(api=str(tmp_path / "api")))
+    open_path = app._repo_path
+    session = app._session
+    app._tab_view.route_to("workspace")
+
+    with patch.object(PigitApplication, "_can_switch", return_value=True):
+        with patch("pigit.app.RepoSession.build") as build:
+            app._switch_repo(open_path)
+
+    build.assert_not_called()
+    assert app._session is session
+    assert app._tab_view.visible is app._status_panel

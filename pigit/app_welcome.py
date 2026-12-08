@@ -62,6 +62,7 @@ _PANEL_ACTIONS = (
     "universal.goto_branch",
     "universal.goto_commit",
     "universal.goto_graph",
+    "universal.goto_workspace",
 )
 
 _PANEL_WELCOME_DESC: dict[str, str] = {
@@ -70,6 +71,9 @@ _PANEL_WELCOME_DESC: dict[str, str] = {
     "universal.goto_branch": "Branch — checkout, merge, create branches",
     "universal.goto_commit": "Commit — history, cherry-pick",
     "universal.goto_graph": "Graph — contribution heatmap and per-author chart",
+    "universal.goto_workspace": (
+        "Workspace — every repository of this workspace at a glance"
+    ),
 }
 
 _WELCOME_GLOBAL_ACTIONS = (
@@ -208,6 +212,12 @@ def get_welcome_groups(app: Any) -> list[tuple[str, list[ExecutableBinding]]]:
     for action in _PANEL_ACTIONS:
         row = by_action.get(action)
         if row is None:
+            continue
+        if action == "universal.goto_workspace" and (
+            getattr(app, "_workspace_panel", None) is None
+        ):
+            # The action is declared app-wide; the page only exists in a
+            # workspace, and a row that cannot move the user is worse than none.
             continue
         panels.append(_with_desc(row, _PANEL_WELCOME_DESC[action]))
 

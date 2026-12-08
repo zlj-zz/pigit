@@ -23,7 +23,7 @@ _UNTRACKED = "??"
 #: A column with no change, and the column separator of a porcelain record.
 _UNCHANGED = " "
 #: Conflict pairs git reports both ways round.
-_CONFLICT_CODES = frozenset(
+CONFLICT_CODES = frozenset(
     ("DD", "AU", "UD", "UA", "DU", "AA", "UU")
 )
 #: Detached HEAD as the branch header spells it.
@@ -57,7 +57,8 @@ class WorkspaceRepoState:
         untracked: Untracked entries (git collapses new directories to one).
         conflicts: Files in a conflicted state.
         files: ``(XY, path)`` pairs, in git's order, capped at
-            :data:`MAX_TRACKED_FILES`.
+            :data:`MAX_TRACKED_FILES`; see ``file_count`` for the real total.
+        file_count: Number of status entries, uncapped.
         error: Why a non-``ok`` state happened, for the row's tooltip.
     """
 
@@ -73,6 +74,7 @@ class WorkspaceRepoState:
     untracked: int = 0
     conflicts: int = 0
     files: list[tuple[str, str]] = field(default_factory=list)
+    file_count: int = 0
     error: str = ""
 
     @property
@@ -192,6 +194,7 @@ class WorkspaceSnapshots:
         state.untracked = parsed.untracked
         state.conflicts = parsed.conflicts
         state.files = parsed.files
+        state.file_count = parsed.file_count
 
 
 @dataclass
@@ -207,6 +210,7 @@ class ParsedStatus:
     untracked: int = 0
     conflicts: int = 0
     files: list[tuple[str, str]] = field(default_factory=list)
+    file_count: int = 0
 
 
 #: NUL-terminated ``git status``; ``-z`` also stops git quoting odd paths.
@@ -239,6 +243,7 @@ def parse_porcelain_status(text: str) -> ParsedStatus:
 
     staged = modified = untracked = conflicts = 0
     files: list[tuple[str, str]] = []
+    file_count = 0
     while index < len(records):
         record = records[index]
         index += 1
@@ -248,7 +253,7 @@ def parse_porcelain_status(text: str) -> ParsedStatus:
         if xy[0] in _SECOND_PATH_CODES and index < len(records):
             index += 1  # the rename/copy source path, not a file of its own
 
-        if xy in _CONFLICT_CODES:
+        if xy in CONFLICT_CODES:
             conflicts += 1
         elif xy == _UNTRACKED:
             untracked += 1
@@ -257,6 +262,7 @@ def parse_porcelain_status(text: str) -> ParsedStatus:
                 staged += 1
             if xy[1] != _UNCHANGED:
                 modified += 1
+        file_count += 1
         if len(files) < MAX_TRACKED_FILES:
             files.append((xy, path))
 
@@ -270,6 +276,7 @@ def parse_porcelain_status(text: str) -> ParsedStatus:
         untracked=untracked,
         conflicts=conflicts,
         files=files,
+        file_count=file_count,
     )
 
 
@@ -313,6 +320,25 @@ def _parse_branch_line(text: str) -> tuple[str, str, int | None, int | None]:
         ahead = ahead or 0
         behind = behind or 0
     return local, remote.strip(), ahead, behind
+
+
+def printable(text: str) -> str:
+    """Replace control characters before the text reaches a terminal.
+
+    Paths and branch names are untrusted input: an escape sequence would
+    repaint the screen and a newline would shift every row below it. Only the
+    display is sanitised — the raw value stays in the data, because ``git``
+    has to be addressed with the real path.
+
+    Args:
+        text: Any text read from git or from the config file.
+
+    Returns:
+        The same text with control characters replaced by ``?``.
+    """
+    if text.isprintable():
+        return text
+    return "".join(char if char.isprintable() else "?" for char in text)
 
 
 def first_usable_repo(workspace: WorkspaceConfig, git_api) -> str:

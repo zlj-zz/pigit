@@ -87,6 +87,7 @@ from .app_diff_preview import PreviewPanel
 from .app_log_graph_preview import LogGraphPreview
 from .app_stash import StashPanel
 from .app_status import StatusPanel
+from .app_workspace import WorkspacePanel
 from .app_theme import THEME, report_nonerror, sheet_core
 from .git.managed_repos import ManagedRepos
 from .observe.overlay import should_defer_repo_refresh
@@ -192,6 +193,8 @@ class PigitApplication(Application):
     _graph_panel: ContributionPanel
     _diff_panel: DiffViewer
     _panel_nav: PanelNavigator
+    #: ``None`` outside workspace mode; the overview page is tab 6 there.
+    _workspace_panel: WorkspacePanel | None = None
 
     def __init__(
         self,
@@ -394,14 +397,27 @@ class PigitApplication(Application):
             on_file_picker=self.open_diff_file_picker,
             source_loader=self._load_diff_source,
         )
+        tabs: list[Component] = [
+            status_panel,
+            stash_panel,
+            branch_panel,
+            commit_panel,
+            graph_panel,
+        ]
+        if self._workspace is not None and self._snapshots is not None:
+            self._workspace_panel = WorkspacePanel(
+                snapshots=self._snapshots,
+                config=self._config,
+                get_focus_path=lambda: self._repo_path,
+                on_open=self._switch_repo,
+                refresh_sec=self._workspace.refresh_sec,
+                get_loop=lambda: self._loop,
+                id="workspace",
+            )
+            tabs.append(self._workspace_panel)
+
         self._tab_view = TabView(
-            children=[
-                status_panel,
-                stash_panel,
-                branch_panel,
-                commit_panel,
-                graph_panel,
-            ],
+            children=tabs,
             start="status",
             on_switch=self._on_tab_switch,
             id="tab_view",
@@ -442,6 +458,7 @@ class PigitApplication(Application):
             get_commit_panel=lambda: commit_panel,
             get_graph_panel=lambda: graph_panel,
             get_worktree_busy=lambda: self._session.worktree_gate.busy,
+            get_workspace_panel=lambda: self._workspace_panel,
         )
 
         # Most-recent anchored picker popup. Kept for tests/inspection (asserts
@@ -655,6 +672,10 @@ class PigitApplication(Application):
             )
 
         self._merge_state_store.try_restore(self._git.is_merge_in_progress)
+        if self._workspace_panel is not None:
+            # A workspace starts on the list of its repositories, which is the
+            # only page that shows more than the one repo the session opened.
+            self._tab_view.route_to(self._workspace_panel.id)
         self._maybe_show_welcome_on_first_run()
 
         if self._config.repo_observe and self._observe_host is not None:
@@ -819,6 +840,12 @@ class PigitApplication(Application):
     def _switch_repo(self, path: str) -> None:
         """Build a new RepoSession for ``path`` and apply it on the UI thread."""
         if self._switch_in_flight:
+            return
+        if path and os.path.realpath(path) == os.path.realpath(self._repo_path or ""):
+            # The overview opens on the repo the session already has; rebuilding
+            # it would dispose the live session, drop every open sheet and lose
+            # the panel state for no gain.
+            self._tab_view.route_to("status")
             return
         if not self._can_switch():
             return
@@ -1107,22 +1134,44 @@ class PigitApplication(Application):
         self._focus_destination(self._graph_panel)
 
     @bind_action(
+        "goto_workspace", "6", desc="Switch to the workspace overview (workspaces only)"
+    )
+    def goto_workspace(self) -> None:
+        """Switch to the overview page, which exists only in workspace mode.
+
+        Routed directly instead of through ``_focus_destination``: that helper
+        refuses while a working-tree rewrite is in flight, and arriving at a
+        read-only page must not depend on what a panel is writing.
+        """
+        panel = self._workspace_panel
+        if panel is None:
+            show_toast(
+                "The workspace overview needs a workspace "
+                "(a .pigit-workspace.toml above this directory)",
+                duration=2.5,
+                kind=FeedbackKind.WARNING,
+            )
+            return
+        self._close_detail_if_open()
+        self._tab_view.route_to(panel.id)
+
+    @bind_action(
         "next_panel",
         "tab",
-        desc="Cycle to next panel (Status, Stash, Branch, Commit, Graph)",
+        desc="Cycle to the next panel",
     )
     def next_panel(self) -> None:
-        """Cycle focus to the next panel in the Status → Stash → Branch → Commit → Graph ring."""
+        """Cycle focus to the next panel in the panel ring."""
         self._close_detail_if_open()
         self._cycle_panel(1)
 
     @bind_action(
         "prev_panel",
         "shift tab",
-        desc="Cycle to previous panel (Status, Stash, Branch, Commit, Graph)",
+        desc="Cycle to the previous panel",
     )
     def prev_panel(self) -> None:
-        """Cycle focus to the previous panel in the Status → Stash → Branch → Commit → Graph ring."""
+        """Cycle focus to the previous panel in the panel ring."""
         self._close_detail_if_open()
         self._cycle_panel(-1)
 
