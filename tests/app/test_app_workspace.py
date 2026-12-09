@@ -290,8 +290,9 @@ def test_workspace_mode_adds_the_overview_page_as_tab_six(tmp_path):
     assert app._workspace_panel is not None
     assert app._workspace_panel.is_mounted() is True
     assert app._workspace_panel.tab_key == "6"
-    assert len(app._panel_ring()) == 6
-    assert app._panel_ring()[-1] is app._workspace_panel
+    ring = app._panel_nav.panel_ring()
+    assert len(ring) == 6
+    assert ring[-1] is app._workspace_panel
 
 
 @needs_git
@@ -299,7 +300,7 @@ def test_single_repo_mode_keeps_five_pages(tmp_path):
     app = _mounted(tmp_path, None)
 
     assert app._workspace_panel is None
-    assert len(app._panel_ring()) == 5
+    assert len(app._panel_nav.panel_ring()) == 5
 
 
 @needs_git
