@@ -7,7 +7,9 @@ Date: 2026-08-24
 
 from __future__ import annotations
 
-from pigit.diff_content import DiffContent
+import logging
+
+from pigit.diff_content import DiffContent, _hunk_header_starts
 from pigit.termui.syntax import SyntaxTokenizer
 
 
@@ -183,13 +185,13 @@ class TestLineNumbersOnlyCountFileLines:
             assert len(_numbers(lines)) == len(lines)
 
 
-class TestCombinedMergeDiffsKeepTheirOldNumbers:
-    """`@@@` satisfies `startswith("@@")` but not the hunk regex, so the
-    counters reset to zero -- and the combined diff's lines were numbered from
-    there. That is what happens today; this pins it rather than changing it,
-    because fixing `--cc` is a separate job."""
+class TestCombinedMergeDiffsNumberFromTheResultSide:
+    """A combined merge hunk header is ``@@@ <old>... <new> @@@`` with one
+    ``-`` range per parent and a single ``+`` range for the result. The
+    single-number gutter shows the result side, so the header must seed the
+    counters from its ``+`` range instead of resetting them to zero."""
 
-    def test_a_combined_hunk_numbers_from_zero(self):
+    def test_a_combined_hunk_numbers_from_the_result_side(self):
         numbers = _numbers(
             [
                 "diff --cc x.py",
@@ -199,12 +201,11 @@ class TestCombinedMergeDiffsKeepTheirOldNumbers:
                 "++theirs",
             ]
         )
-        assert numbers == ["", "", "   0", "   1", "   2"]
+        assert numbers == ["", "", "   1", "   2", "   3"]
 
     def test_the_preamble_is_still_excluded(self):
-        """The one thing the combined path does get right: `diff --cc` ends
-        the previous file, matched by prefix rather than by the two-path
-        pattern."""
+        """`diff --cc` ends the previous file by prefix match, and the combined
+        hunk that follows it numbers from its result side."""
         numbers = _numbers(
             [
                 "commit abc1234",
@@ -221,6 +222,33 @@ class TestCombinedMergeDiffsKeepTheirOldNumbers:
         assert numbers[:2] == ["", ""]
         assert numbers[5] == "   1"  # a.py's hunk still numbered
         assert numbers[6] == ""  # the `diff --cc` boundary
+        assert numbers[8] == "   1"  # c.py's combined hunk numbers the result
+
+
+class TestCombinedHunkHeaderParsing:
+    """The combined ``@@@ ... @@@`` header is a real hunk header, not a
+    malformed ``@@`` line: it must seed the counters, never raise the
+    ``Unexpected @@ line format`` warning."""
+
+    def test_a_real_two_parent_combined_header(self):
+        # Captured from `git show --cc` on a real evil merge.
+        assert _hunk_header_starts("@@@ -1,4 -1,4 +1,4 @@@") == (1, 1)
+
+    def test_a_real_three_parent_combined_header(self):
+        assert _hunk_header_starts("@@@@ -1,2 -1,2 -1,2 +1,2 @@@@") == (1, 1)
+
+    def test_unified_headers_still_parse(self):
+        assert _hunk_header_starts("@@ -10,3 +20,4 @@") == (10, 20)
+
+    def test_a_malformed_header_still_reports_none(self):
+        assert _hunk_header_starts("@@ not-a-real-hunk") is None
+
+    def test_a_combined_hunk_does_not_warn(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            DiffContent._compute_line_numbers(
+                ["diff --cc x.py", "@@@ -1,4 -1,4 +1,4 @@@", "  a", "++Z", "  c"]
+            )
+        assert "Unexpected @@ line format" not in caplog.text
 
 
 def test_from_plain_lines_still_numbers_sequentially() -> None:

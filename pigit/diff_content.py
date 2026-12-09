@@ -33,6 +33,31 @@ _logger = logging.getLogger(__name__)
 
 _HUNK_HEADER_RE = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
+# A combined merge diff wraps one ``-`` range per parent and a single ``+``
+# range for the result in (parents + 1) ``@`` marks:
+# ``@@@ -1,4 -1,4 +1,4 @@@``.
+_COMBINED_HUNK_HEADER_RE = re.compile(
+    r"^@@@+ -(\d+)(?:,\d+)?(?: -\d+(?:,\d+)?)* \+(\d+)(?:,\d+)? @@@+$"
+)
+
+
+def _hunk_header_starts(line: str) -> tuple[int, int] | None:
+    """Return ``(old_start, new_start)`` from a unified or combined hunk header.
+
+    A combined diff has several old sides (one per parent); the leftmost
+    parent's start is returned for ``old_start`` because the single-number
+    gutter cannot show all of them. Returns ``None`` for an unrecognised
+    ``@@`` line.
+    """
+    m = _HUNK_HEADER_RE.search(line)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = _COMBINED_HUNK_HEADER_RE.search(line)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    return None
+
+
 # Plain ``a/path b/path`` or quoted ``"a/my file" "b/my file"`` (git quotes
 # paths that contain spaces). Alternate groups keep a single match object.
 _DIFF_GIT_RE = re.compile(r'^diff --git (?:"a/(.+)"|a/(.+)) (?:"b/(.+)"|b/(.+))$')
@@ -718,10 +743,9 @@ class DiffContent:
                 in_hunk = False
                 sides.append((None, None))
             elif line.startswith("@@"):
-                m = _HUNK_HEADER_RE.search(line)
-                if m:
-                    old_line = int(m.group(1))
-                    new_line = int(m.group(2))
+                starts = _hunk_header_starts(line)
+                if starts is not None:
+                    old_line, new_line = starts
                 else:
                     _logger.warning("Unexpected @@ line format: %r", line)
                     old_line = 0
@@ -826,10 +850,9 @@ class DiffContent:
         in_hunk = False
         for line in content:
             if line.startswith("@@"):
-                m = _HUNK_HEADER_RE.search(line)
-                if m:
-                    old_line = int(m.group(1))
-                    new_line = int(m.group(2))
+                starts = _hunk_header_starts(line)
+                if starts is not None:
+                    old_line, new_line = starts
                 else:
                     _logger.warning("Unexpected @@ line format: %r", line)
                     old_line = 0
