@@ -69,6 +69,48 @@ Absolute_Rules: list[dict] = [
 
 _Lock_Cache = {}
 
+# A directory must hold at least this many files before it is worth sending to
+# the process pool. Submitting small directories costs more in task pickling
+# than it saves in parallel line counting.
+PARALLEL_THRESHOLD = 200
+
+
+def _should_parallelize(file_count: int, submitted: int, max_queue: int) -> bool:
+    """Decide whether a directory should be counted in the process pool.
+
+    Args:
+        file_count (int): Number of files directly in the directory.
+        submitted (int): Number of tasks already submitted to the pool.
+        max_queue (int): Upper bound of submitted tasks.
+
+    Returns:
+        (bool): True if the directory is large enough and the queue has room.
+    """
+    return file_count >= PARALLEL_THRESHOLD and submitted < max_queue
+
+
+def _count_files_worker(
+    root: str, files: list[str], rules: list[dict], show_invalid: bool
+) -> tuple[int, dict[str, dict[str, int]], list[str], int, int]:
+    """Count files in a process-pool worker.
+
+    The module-level function keeps every task from pickling the whole
+    ``Counter`` (including its compiled ``.gitignore`` rules); only the data
+    this directory needs is sent.
+
+    Args:
+        root (str): Absolute or relative path to the directory.
+        files (list[str]): File names directly under ``root``.
+        rules (list[dict]): Compiled matching rules at submission time.
+        show_invalid (bool): Whether to collect invalid files.
+
+    Returns:
+        The same tuple as ``Counter.count_files``.
+    """
+    counter = Counter(show_invalid=show_invalid)
+    counter.rules = rules
+    return counter.count_files(root, files)
+
 
 def default_walk_err_callback(e):
     """Default callback when has error on `walk`.
@@ -298,7 +340,7 @@ class Counter:
         invalid_num: int = 0
         valid_num: int = 0
 
-        def _cb(r: "Future"):
+        def _accumulate(payload: tuple) -> None:
             nonlocal total_size, result, invalids, invalid_num, valid_num
             (
                 sub_total_size,
@@ -306,7 +348,7 @@ class Counter:
                 sub_invalids,
                 sub_invalid_num,
                 sub_valid_num,
-            ) = r.result()
+            ) = payload
 
             with CounterLockManage.get(self):
                 total_size += sub_total_size
@@ -315,7 +357,12 @@ class Counter:
                 invalid_num += sub_invalid_num
                 valid_num += sub_valid_num
 
+        def _cb(r: "Future"):
+            # Runs in a thread of the main process, so merging must take the lock.
+            _accumulate(r.result())
+
         max_queue: int = (os.cpu_count() or 1) * 50
+        submitted: int = 0
 
         with (
             CounterLockManage(self),
@@ -335,16 +382,22 @@ class Counter:
                 if use_ignore and ".gitignore" in files:
                     self.parse_gitignore2rule(root)
 
-                # If the number of files(exclude sub dir) in the directory is greater
-                # than 15 and the number of enabled processes does not exceed the upper
-                # limit, enable process traversal.
-                # The `add_done_callback` method will execute the callback function in
-                # a multi-threaded environment in the main process.
-                if len(files) >= 15 or pool._queue_count < max_queue:
-                    future_res = pool.submit(self.count_files, root, files)
+                # Only directories with enough files are worth the pickling
+                # overhead of a pool task; small ones are counted inline.
+                # The `add_done_callback` method will execute the callback
+                # function in a multi-threaded environment in the main process.
+                if _should_parallelize(len(files), submitted, max_queue):
+                    submitted += 1
+                    future_res = pool.submit(
+                        _count_files_worker,
+                        root,
+                        files,
+                        list(self.rules),
+                        self.show_invalid,
+                    )
                     future_res.add_done_callback(_cb)
                 else:
-                    self.count_files(root, files)
+                    _accumulate(self.count_files(root, files))
 
         return total_size, result, invalids
 
