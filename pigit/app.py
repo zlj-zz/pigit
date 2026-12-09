@@ -1249,6 +1249,8 @@ class PigitApplication(Application):
     )
     def reverse_last_action(self) -> None:
         """Confirm, then reverse the most recent session action."""
+        if self.refuse_on_workspace_overview("Undo"):
+            return
         recent = self._session_history.peek(1)
         if not recent:
             show_toast(
@@ -1668,6 +1670,8 @@ class PigitApplication(Application):
     @bind_action("bisect", "B", desc="Open bisect sheet", tip="Bisect")
     def open_bisect_sheet(self) -> None:
         """Open the bisect status/control sheet (``B``)."""
+        if self.refuse_on_workspace_overview("Bisect"):
+            return
         from .app_bisect import BisectSheet, guard_sequencer_active
 
         if guard_sequencer_active(self._git):
@@ -1760,6 +1764,8 @@ class PigitApplication(Application):
     )
     def open_recent_actions(self) -> None:
         """Open the RecentActionsPanel sheet overlay."""
+        if self.refuse_on_workspace_overview("Recent actions"):
+            return
         from .app_recent_actions import RecentActionsPanel
 
         def _on_done() -> None:
@@ -1851,6 +1857,8 @@ class PigitApplication(Application):
         The snapshot build spawns several git subprocesses, so it runs on an
         AsyncTask worker; the sheet appears immediately with a loading hint.
         """
+        if self.refuse_on_workspace_overview("Inspect"):
+            return
         active = self.presentation_active()
         if not isinstance(active, InspectorHost):
             show_toast(
@@ -1944,11 +1952,15 @@ class PigitApplication(Application):
     )
     def push_upstream(self) -> None:
         """Push HEAD; confirm ``git push -u`` when no upstream is configured."""
+        if self.refuse_on_workspace_overview("Push"):
+            return
         self._network_git.run("push")
 
     @bind_action("pull", "F", desc="Pull current branch from upstream", tip="Pull")
     def pull_upstream(self) -> None:
         """Pull into HEAD from its configured upstream (non-interactive)."""
+        if self.refuse_on_workspace_overview("Pull"):
+            return
         self._network_git.run("pull")
 
     # Actions reached by name rather than by key. Binding them here is what
@@ -1958,35 +1970,51 @@ class PigitApplication(Application):
     @bind_action("fetch", desc="Fetch from remote")
     def fetch_remote(self) -> None:
         """Fetch without merging; the sequencer reports the outcome."""
+        if self.refuse_on_workspace_overview("Fetch"):
+            return
         self._sequencer.run_git_action("fetch")
 
     @bind_action("continue_merge", desc="Continue merge")
     def continue_merge_action(self) -> None:
         """Resume a merge whose conflicts have been resolved."""
+        if self.refuse_on_workspace_overview("Continue merge"):
+            return
         self._continue_merge()
 
     @bind_action("rebase_continue", desc="Continue rebase")
     def rebase_continue(self) -> None:
+        if self.refuse_on_workspace_overview("Continue rebase"):
+            return
         self._sequencer.run_rebase_control("continue")
 
     @bind_action("rebase_abort", desc="Abort rebase")
     def rebase_abort(self) -> None:
+        if self.refuse_on_workspace_overview("Abort rebase"):
+            return
         self._sequencer.run_rebase_control("abort")
 
     @bind_action("rebase_skip", desc="Skip rebase step")
     def rebase_skip(self) -> None:
+        if self.refuse_on_workspace_overview("Skip rebase step"):
+            return
         self._sequencer.run_rebase_control("skip")
 
     @bind_action("cherry_pick_continue", desc="Continue cherry-pick")
     def cherry_pick_continue(self) -> None:
+        if self.refuse_on_workspace_overview("Continue cherry-pick"):
+            return
         self._sequencer.run_cherry_pick_control("continue")
 
     @bind_action("cherry_pick_abort", desc="Abort cherry-pick")
     def cherry_pick_abort(self) -> None:
+        if self.refuse_on_workspace_overview("Abort cherry-pick"):
+            return
         self._sequencer.run_cherry_pick_control("abort")
 
     @bind_action("cherry_pick_skip", desc="Skip cherry-pick")
     def cherry_pick_skip(self) -> None:
+        if self.refuse_on_workspace_overview("Skip cherry-pick"):
+            return
         self._sequencer.run_cherry_pick_control("skip")
 
     def _on_palette_vm_items_changed(self, _items: object) -> None:
@@ -2077,6 +2105,36 @@ class PigitApplication(Application):
             self._on_follow_head(data["ref"])
             return True
         return self._event_bus.publish(action, **data)
+
+    def refuse_on_workspace_overview(self, verb: str) -> bool:
+        """Refuse a repository-wide action while the overview page has the keyboard.
+
+        The overview lists other repositories, so its cursor says nothing about
+        which repository the action would land in: pushing, undoing or aborting
+        a rebase from here would hit the session's repository while the user is
+        looking at a different one. Guarding the actions rather than binding
+        their keys on that page keeps Help's key column one key wide, and covers
+        the actions that have no key at all (fetch, rebase abort, ...).
+
+        Args:
+            verb: What the action would do, for the toast.
+
+        Returns:
+            True when the action was refused and must not run.
+        """
+        panel = self._workspace_panel
+        tab = getattr(self, "_tab_view", None)
+        # Identity, not ``presentation_active()``: that walks the component tree
+        # looking for a leaf, and these actions run before the UI exists in
+        # tests and during teardown, where the walk has nothing to stop it.
+        if panel is None or tab is None or getattr(tab, "visible", None) is not panel:
+            return False
+        show_toast(
+            f"{verb} — press Enter to open that repository first",
+            duration=2.5,
+            kind=FeedbackKind.WARNING,
+        )
+        return True
 
     def _resolve_active_panel(self) -> Component | None:
         """Return the currently presented active panel, or None."""

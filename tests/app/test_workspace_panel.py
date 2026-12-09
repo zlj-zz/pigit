@@ -168,12 +168,18 @@ def test_fold_hides_the_files_of_the_section_under_the_cursor():
 
 
 def test_app_level_write_keys_ask_for_the_repo_to_be_opened():
+    """The refusal lives on the app's actions, not on this panel's keymap.
+
+    Binding six keys here would widen Help's shared key column for every row in
+    the table, and it could not cover the actions that have no key at all.
+    """
     panel = _panel([_dirty("api", 1)])
 
-    with patch("pigit.app_workspace.show_toast") as toast:
-        panel.needs_open()
+    displayed = {row.keys_display for row in panel.get_executable_bindings()}
 
-    assert "Enter" in toast.call_args.args[0]
+    assert "u" not in displayed
+    assert "P" not in displayed
+    assert "Enter" in displayed
 
 
 # ---- refresh ----
@@ -551,3 +557,18 @@ def test_a_rebuild_re_emits_selection_changed_so_the_preview_follows():
     # The side preview is driven by this event, and OptionList only emits it on
     # cursor moves — a refresh can move the cursor by itself.
     assert EVT_SELECTION_CHANGED in emitted
+
+
+def test_resizing_does_not_emit_a_selection_change():
+    """Emitting from a layout pass loads a diff, which renders, which lays out
+    again — a window resize would spin the event loop."""
+    from pigit.termui.types import EVT_SELECTION_CHANGED
+
+    panel = _panel([_dirty("api", 3)])
+    emitted: list[object] = []
+    panel.emit = lambda action, **kwargs: emitted.append(action)
+
+    panel.resize((70, 12))
+    panel.resize((120, 30))
+
+    assert EVT_SELECTION_CHANGED not in emitted

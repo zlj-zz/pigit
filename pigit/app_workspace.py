@@ -199,11 +199,21 @@ class WorkspacePanel(OptionList):
             [state for state in states if state.name not in self._known]
         )
         self._known = {state.name for state in states}
-        self._rebuild(anchor)
+        self._rebuild(anchor, announce=True)
         self.loading = False
 
-    def _rebuild(self, anchor: tuple[str, str]) -> None:
-        """Recompute rows for the current height, then restore *anchor*."""
+    def _rebuild(
+        self, anchor: tuple[str, str], *, announce: bool = False
+    ) -> None:
+        """Recompute rows for the current height, then restore *anchor*.
+
+        Args:
+            anchor: Identity of the row the cursor was on.
+            announce: Re-emit the selection afterwards. Only for a rebuild that
+                runs outside layout: the side preview loads as a result, and a
+                build triggered by :meth:`resize` would turn every window
+                resize into a load, which re-renders, which resizes again.
+        """
         rows = build_workspace_rows(
             self._states,
             self._folded,
@@ -214,11 +224,10 @@ class WorkspacePanel(OptionList):
         # Content strings exist for the counter and for filtering, not painting.
         self.set_content([row.identity()[0] + " " + row.rel for row in rows])
         self._restore_cursor(anchor)
-        # The rebuild can change which file sits under the cursor, and the side
-        # preview is driven by this event; ``OptionList`` only emits it on moves.
-        # Only while this page is the one being painted: a hidden tab emitting
-        # would hand the preview to whichever panel is actually on screen.
-        if self.is_mounted() and is_on_visible_paint_path(self):
+        # A rebuild can move the cursor by itself, and the preview follows this
+        # event; ``OptionList`` only emits it on keyboard moves. A hidden page
+        # emitting would hand the preview to whichever panel is on screen.
+        if announce and self.is_mounted() and is_on_visible_paint_path(self):
             self.emit(EVT_SELECTION_CHANGED)
 
     def _restore_cursor(self, anchor: tuple[str, str]) -> None:
@@ -288,29 +297,12 @@ class WorkspacePanel(OptionList):
             self._folded.discard(name)
         else:
             self._folded.add(name)
-        self._rebuild((name, ""))
+        self._rebuild((name, ""), announce=True)
 
     @bind_action("refresh", "r", desc="Re-read every repository's status")
     def refresh_now(self) -> None:
         """Force a probe now, bypassing the timer."""
         self.refresh()
-
-    @bind_action(
-        "needs_open", "u", "U", "P", "F", "B", "I",
-        desc="Ask for the repository to be opened first",
-    )
-    def needs_open(self) -> None:
-        """Refuse an app-level write key that would hit the open repo, not this row.
-
-        ``u``/``P``/``F`` and friends act on the session's repository. On this
-        page the cursor usually sits on a different one, so the key would edit
-        a repository the user is not looking at.
-        """
-        show_toast(
-            "Press Enter to open that repository first",
-            duration=2.0,
-            kind=FeedbackKind.WARNING,
-        )
 
     # ---- painting -----------------------------------------------------
 

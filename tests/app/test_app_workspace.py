@@ -338,3 +338,67 @@ def test_entering_the_repo_that_is_already_open_does_not_rebuild_it(tmp_path):
     build.assert_not_called()
     assert app._session is session
     assert app._tab_view.visible is app._status_panel
+
+
+# ---- repository-wide actions are refused on the overview page ----
+
+_OVERVIEW_REFUSED = (
+    "push_upstream",
+    "pull_upstream",
+    "fetch_remote",
+    "rebase_continue",
+    "rebase_abort",
+    "rebase_skip",
+    "cherry_pick_continue",
+    "cherry_pick_abort",
+    "cherry_pick_skip",
+    "continue_merge_action",
+)
+
+
+@needs_git
+def test_repository_actions_are_refused_while_the_overview_has_the_keyboard(tmp_path):
+    """The cursor there usually sits on a different repository than the one the
+    action would write to."""
+    app = _mounted(tmp_path, _workspace(api=str(tmp_path / "api")))
+    app.goto_workspace()
+
+    with patch.object(app, "_network_git") as network:
+        with patch.object(app, "_sequencer") as sequencer:
+            with patch.object(app, "_merge_workflow") as merge:
+                with patch("pigit.app.show_toast") as toast:
+                    for name in _OVERVIEW_REFUSED:
+                        getattr(app, name)()
+                    app.reverse_last_action()
+                    app.open_recent_actions()
+                    app.open_bisect_sheet()
+                    app.open_inspector()
+
+    assert network.method_calls == []
+    assert sequencer.method_calls == []
+    assert merge.method_calls == []
+    assert toast.call_count == len(_OVERVIEW_REFUSED) + 4
+
+
+@needs_git
+def test_the_same_actions_run_on_a_panel_that_shows_one_repository(tmp_path):
+    app = _mounted(tmp_path, _workspace(api=str(tmp_path / "api")))
+    app._tab_view.route_to("status")
+
+    with patch.object(app, "_network_git") as network:
+        with patch("pigit.app.show_toast") as toast:
+            app.push_upstream()
+
+    assert network.run.called
+    assert toast.call_count == 0
+
+
+@needs_git
+def test_the_overview_does_not_widen_the_help_key_column(tmp_path):
+    """One binding with six keys pushed every description in Help a column left."""
+    app = _mounted(tmp_path, _workspace(api=str(tmp_path / "api")))
+    app.goto_workspace()
+
+    rows = [row for _title, group in app.get_help_groups() for row in group]
+
+    assert max(len(row.keys_display) for row in rows) <= len("Shift+Tab")
