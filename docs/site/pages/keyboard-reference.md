@@ -151,6 +151,21 @@ While a sequencer is active, palette entries such as `continue-merge`,
 | ++r++ | Reset bisect |
 | ++esc++ / `@` | Close |
 
+## Workspace overview (++6++)
+
+Only in workspace mode, where a `.pigit-workspace.toml` names the member
+repositories. Every changed file of every member gets a row; the list scrolls.
+
+| Key | Action |
+|-----|--------|
+| ++j++ / ++k++ | Move the cursor |
+| ++z++ | Fold or unfold this repository section |
+| ++shift+z++ | Fold or unfold every repository section |
+| ++enter++ | Open the repository under the cursor |
+| ++r++ | Re-read every repository's status now |
+| ++ctrl+p++ | Diff preview of the row under the cursor |
+| ++question++ | Help |
+
 ## Worktree picker
 
 From repo switcher, press ++w++.

@@ -15,7 +15,6 @@ import pytest
 
 from pigit.ext.executor_factory import LocalExecutor, MockExecutor
 from pigit.workspace import (
-    MAX_TRACKED_FILES,
     WorkspaceRepoState,
     WorkspaceSnapshots,
     first_usable_repo,
@@ -121,13 +120,13 @@ def test_parse_keeps_paths_with_spaces_and_cjk():
     assert [path for _xy, path in parsed.files] == ["a dir/文件.py", "b.txt"]
 
 
-def test_parse_truncates_files_but_not_counts():
-    changes = "".join(f" M f{index}.txt\0" for index in range(MAX_TRACKED_FILES + 25))
+def test_parse_keeps_every_file_however_many_there_are():
+    changes = "".join(f" M f{index}.txt\0" for index in range(5000))
 
     parsed = parse_porcelain_status("## main\0" + changes)
 
-    assert parsed.modified == MAX_TRACKED_FILES + 25
-    assert len(parsed.files) == MAX_TRACKED_FILES
+    assert parsed.modified == 5000
+    assert len(parsed.files) == 5000
 
 
 def test_parse_without_branch_header():
@@ -154,15 +153,6 @@ def test_meta_matches_switcher_shape():
         "untracked": False,
         "commit_msg": "",
     }
-
-
-def test_changes_sums_every_kind():
-    state = WorkspaceRepoState(
-        name="api", path="/tmp/api", state="ok", staged=1, modified=2, untracked=3
-    )
-
-    assert state.changes() == 6
-    assert state.dirty is True
 
 
 # ---- probe without git ----
@@ -255,7 +245,6 @@ def test_probe_reports_clean_repo_as_not_dirty(tmp_path):
 
     assert state.state == "ok"
     assert state.dirty is False
-    assert state.changes() == 0
 
 
 @needs_git

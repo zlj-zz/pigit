@@ -33,9 +33,6 @@ CONFLICT_CODES = frozenset(
 _DETACHED = "HEAD (no branch)"
 #: Prefix of the branch header for a repository without a first commit.
 _UNBORN_PREFIX = "No commits yet on "
-#: Upper bound on the per-repo file list kept in memory. Counts stay exact:
-#: only the stored paths are truncated, and the overview renders a few anyway.
-MAX_TRACKED_FILES = 200
 #: Cap on concurrent ``git status`` children; a 40-repo workspace must not
 #: spawn 40 at once, and one repo on a hung mount must not block the rest.
 MAX_PROBE_WORKERS = 8
@@ -59,9 +56,7 @@ class WorkspaceRepoState:
         modified: Files with worktree changes.
         untracked: Untracked entries (git collapses new directories to one).
         conflicts: Files in a conflicted state.
-        files: ``(XY, path)`` pairs, in git's order, capped at
-            :data:`MAX_TRACKED_FILES`; see ``file_count`` for the real total.
-        file_count: Number of status entries, uncapped.
+        files: ``(XY, path)`` pairs, in git's order.
         error: Why a non-``ok`` state happened, for the row's tooltip.
     """
 
@@ -77,17 +72,12 @@ class WorkspaceRepoState:
     untracked: int = 0
     conflicts: int = 0
     files: list[tuple[str, str]] = field(default_factory=list)
-    file_count: int = 0
     error: str = ""
 
     @property
     def dirty(self) -> bool:
         """True when anything in the working tree differs from HEAD."""
         return bool(self.staged or self.modified or self.untracked or self.conflicts)
-
-    def changes(self) -> int:
-        """Total number of changed entries."""
-        return self.staged + self.modified + self.untracked + self.conflicts
 
     def meta(self) -> dict:
         """Managed-repo style ``meta`` dict for the repo switcher rows.
@@ -197,7 +187,6 @@ class WorkspaceSnapshots:
         state.untracked = parsed.untracked
         state.conflicts = parsed.conflicts
         state.files = parsed.files
-        state.file_count = parsed.file_count
 
 
 @dataclass
@@ -213,7 +202,6 @@ class ParsedStatus:
     untracked: int = 0
     conflicts: int = 0
     files: list[tuple[str, str]] = field(default_factory=list)
-    file_count: int = 0
 
 
 #: NUL-terminated ``git status``. ``-z`` also stops git quoting odd paths;
@@ -249,7 +237,6 @@ def parse_porcelain_status(text: str) -> ParsedStatus:
 
     staged = modified = untracked = conflicts = 0
     files: list[tuple[str, str]] = []
-    file_count = 0
     while index < len(records):
         record = records[index]
         index += 1
@@ -268,9 +255,7 @@ def parse_porcelain_status(text: str) -> ParsedStatus:
                 staged += 1
             if xy[1] != _UNCHANGED:
                 modified += 1
-        file_count += 1
-        if len(files) < MAX_TRACKED_FILES:
-            files.append((xy, path))
+        files.append((xy, path))
 
     return ParsedStatus(
         branch=branch,
@@ -282,7 +267,6 @@ def parse_porcelain_status(text: str) -> ParsedStatus:
         untracked=untracked,
         conflicts=conflicts,
         files=files,
-        file_count=file_count,
     )
 
 

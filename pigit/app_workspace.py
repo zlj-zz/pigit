@@ -28,7 +28,6 @@ from .app_theme import THEME
 from .app_workspace_rows import (
     WorkspaceRow,
     build_workspace_rows,
-    initial_folded,
     label_fg,
     status_fg,
 )
@@ -45,9 +44,14 @@ COMPACT_COLS = 100
 NARROW_COLS = 72
 #: Cells kept between the name column and the right-hand block.
 GAP_COLS = 2
-#: Rows are rebuilt from scratch on every refresh; ``SUMMARY_MARK`` (see
-#: :mod:`pigit.app_workspace_rows`) keeps a summary row's identity distinct from
-#: the repo row above it so the cursor can be put back where it was.
+#: Cells a file row indents under its repository row. The repository row's own
+#: prefix is the width that matters: indented by that much, a file row starts in
+#: the name column instead of under the fold arrow. The status lane spells
+#: `` M`` for a worktree change, so it is that second column which lands on the
+#: name column; the first one aligns with the cell before it.
+PATH_INDENT = " " * (SLOT_STATUS_W + SLOT_ICON_W)
+#: Cells the cursor mark takes from the left of every row (``CURSOR``).
+MARK_COLS = 1
 
 
 class WorkspacePanel(OptionList):
@@ -97,8 +101,6 @@ class WorkspacePanel(OptionList):
         self._states: list["WorkspaceRepoState"] = []
         self._rows: list[WorkspaceRow] = []
         self._folded: set[str] = set()
-        #: Names already seeded into ``_folded``; a repo is folded at most once.
-        self._known: set[str] = set()
 
     # ---- lifecycle ----------------------------------------------------
 
@@ -139,7 +141,7 @@ class WorkspacePanel(OptionList):
         self.refresh()
 
     def resize(self, size: tuple[int, int]) -> None:
-        """Re-lay the row budget for the new height, without a probe.
+        """Re-lay the chrome for the new size, without a probe.
 
         ``OptionList.resize`` refreshes for every non-lazy panel, which here
         would run one ``git status`` per repository on every window resize —
@@ -149,8 +151,9 @@ class WorkspacePanel(OptionList):
             return
         self._size = size
         self._sync_chrome_bands()
-        if self._states:
-            self._rebuild(self._cursor_identity())
+        # Rows do not depend on the height, but the viewport does: a shorter
+        # terminal must not leave the cursor row painted off-screen.
+        self._scroll_into_view()
 
     def refresh(self) -> None:
         """Re-read every member's status on a worker.
@@ -193,19 +196,20 @@ class WorkspacePanel(OptionList):
         self._probing = False
         if not self.is_mounted():
             return
+        # A repository can hold thousands of entries, and the timer probes every
+        # few seconds: rebuilding that row list on unchanged snapshots is the
+        # one cost of listing everything that is avoidable.
+        unchanged = self._rows and states == self._states
         anchor = self._cursor_identity()
         self._states = states
-        self._folded |= initial_folded(
-            [state for state in states if state.name not in self._known]
-        )
-        self._known = {state.name for state in states}
-        self._rebuild(anchor, announce=True)
+        if not unchanged:
+            self._rebuild(anchor, announce=True)
         self.loading = False
 
     def _rebuild(
         self, anchor: tuple[str, str], *, announce: bool = False
     ) -> None:
-        """Recompute rows for the current height, then restore *anchor*.
+        """Recompute rows from the snapshots, then restore *anchor*.
 
         Args:
             anchor: Identity of the row the cursor was on.
@@ -217,13 +221,16 @@ class WorkspacePanel(OptionList):
         rows = build_workspace_rows(
             self._states,
             self._folded,
-            max(1, self.visible_row_count),
             self._get_focus_path(),
         )
         self._rows = rows
         # Content strings exist for the counter and for filtering, not painting.
         self.set_content([row.identity()[0] + " " + row.rel for row in rows])
         self._restore_cursor(anchor)
+        # ``set_content`` scrolled for the cursor it had before the restore, and
+        # a rebuild can move the cursor by thousands of rows (unfolding a big
+        # repository). Without this the row list scrolls away from the band.
+        self._scroll_into_view()
         # A rebuild can move the cursor by itself, and the preview follows this
         # event; ``OptionList`` only emits it on keyboard moves. A hidden page
         # emitting would hand the preview to whichever panel is on screen.
@@ -299,6 +306,24 @@ class WorkspacePanel(OptionList):
             self._folded.add(name)
         self._rebuild((name, ""), announce=True)
 
+    @bind_action("fold_all", "Z", desc="Fold or unfold every repository section")
+    def fold_all(self) -> None:
+        """Toggle every section, so the list is either all sections or all names.
+
+        A section with file rows is the only thing there is to fold, and that
+        set decides the direction: any section still open means fold, none
+        means unfold. Unfolding clears the set instead of subtracting names, so
+        a section left folded under a set that no longer matches cannot survive.
+        """
+        foldable = {
+            state.name for state in self._states if state.state == "ok" and state.dirty
+        }
+        if foldable - self._folded:
+            self._folded |= foldable
+        else:
+            self._folded.clear()
+        self._rebuild(self._cursor_identity(), announce=True)
+
     @bind_action("refresh", "r", desc="Re-read every repository's status")
     def refresh_now(self) -> None:
         """Force a probe now, bypassing the timer."""
@@ -369,9 +394,7 @@ class WorkspacePanel(OptionList):
                 Segment(" ", fg=primary, style_flags=cursor_flags),
                 Segment(arrow, fg=THEME.fg_accent, style_flags=cursor_flags),
             ]
-        elif row.kind == "hidden":
-            status = [Segment("  ", fg=primary, style_flags=cursor_flags)]
-            icon = [Segment(" …", fg=primary, style_flags=cursor_flags)]
+            lanes: list[Segment] = []
         else:
             status = [
                 Segment(
@@ -395,7 +418,12 @@ class WorkspacePanel(OptionList):
                 Segment(" ", fg=primary, style_flags=cursor_flags),
                 Segment(glyph, fg=primary, style_flags=cursor_flags),
             ]
-        return status_lane(status, pad_fg=primary) + icon_lane(icon, pad_fg=primary)
+            lanes = [Segment(PATH_INDENT, fg=primary, style_flags=cursor_flags)]
+        return [
+            *lanes,
+            *status_lane(status, pad_fg=primary),
+            *icon_lane(icon, pad_fg=primary),
+        ]
 
     def _main_segments(
         self,
@@ -403,15 +431,6 @@ class WorkspacePanel(OptionList):
         primary: tuple[int, int, int],
         cursor_flags: int,
     ) -> list[Segment]:
-        if row.kind == "hidden":
-            return [
-                Segment(f"{row.hidden} more", fg=THEME.fg_muted),
-                *(
-                    [Segment(f"  {printable(row.hidden_summary)}", fg=THEME.fg_dim)]
-                    if row.hidden_summary
-                    else []
-                ),
-            ]
         if row.kind == "file":
             return [Segment(printable(row.rel), fg=primary, style_flags=cursor_flags)]
 
@@ -441,17 +460,13 @@ class WorkspacePanel(OptionList):
 
     def _right_segments(self, row: WorkspaceRow) -> list[Segment]:
         if row.kind == "file":
-            if not row.label:
-                return []
-            return [Segment(printable(row.label), fg=label_fg(row.label))]
-        if row.kind == "repo":
-            fg = (
-                self.presentation_fg("muted")
-                if row.collapsed
-                else self.presentation_fg("primary")
-            )
-            return [Segment(printable(row.summary), fg=fg)] if row.summary else []
-        return []
+            return [Segment(printable(row.label), fg=label_fg(row.label))] if row.label else []
+        fg = (
+            self.presentation_fg("muted")
+            if row.collapsed
+            else self.presentation_fg("primary")
+        )
+        return [Segment(printable(row.summary), fg=fg)] if row.summary else []
 
     def _truncate_path(self, segments: list[Segment], right_w: int) -> list[Segment]:
         """Cut a long path from the left so the file name survives.
@@ -462,7 +477,13 @@ class WorkspacePanel(OptionList):
         if not segments:
             return segments
         available = (
-            self._size[0] - SLOT_STATUS_W - SLOT_ICON_W - right_w - GAP_COLS
+            self._size[0]
+            - MARK_COLS
+            - SLOT_STATUS_W
+            - SLOT_ICON_W
+            - right_w
+            - GAP_COLS
+            - wcswidth(PATH_INDENT)
         )
         total = sum(wcswidth(segment.text) for segment in segments)
         if available <= 0 or total <= available:
@@ -518,7 +539,13 @@ class WorkspacePanel(OptionList):
 
     def get_footer_entries(self) -> list[tuple[str, str]]:
         """Hints while the overview owns the keyboard."""
-        return [("z", "Fold"), ("Enter", "Open"), ("r", "Refresh"), ("?", "Help")]
+        return [
+            ("z", "Fold"),
+            ("Z", "Fold all"),
+            ("Enter", "Open"),
+            ("r", "Refresh"),
+            ("?", "Help"),
+        ]
 
     def get_help_title(self) -> str:
         return "Workspace"

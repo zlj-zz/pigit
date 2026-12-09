@@ -10,7 +10,7 @@ from __future__ import annotations
 from unittest.mock import Mock, patch
 
 from pigit.app_row_slots import SLOT_ICON_W, SLOT_STATUS_W
-from pigit.app_workspace import WorkspacePanel
+from pigit.app_workspace import PATH_INDENT, WorkspacePanel
 from pigit.app_workspace_rows import label_fg, status_fg
 from pigit.app_theme import THEME
 from pigit.config_data import AppConfig
@@ -93,7 +93,7 @@ def test_paints_every_repository_and_its_files():
     assert "feat/login" in painted
 
 
-def test_repo_row_and_file_row_share_one_name_column():
+def test_a_file_row_indents_its_whole_prefix_under_the_repo_name():
     panel = _panel([_dirty("api", 1)])
 
     left_repo, _main, _right = panel.describe_row(0, False)
@@ -102,8 +102,11 @@ def test_repo_row_and_file_row_share_one_name_column():
     assert wcswidth("".join(seg.text for seg in left_repo)) == (
         SLOT_STATUS_W + SLOT_ICON_W
     )
+    # The status letters are part of the indented block, not left behind at the
+    # repository's column.
+    assert left_file[0].text == PATH_INDENT
     assert wcswidth("".join(seg.text for seg in left_file)) == (
-        SLOT_STATUS_W + SLOT_ICON_W
+        wcswidth(PATH_INDENT) + SLOT_STATUS_W + SLOT_ICON_W
     )
 
 
@@ -111,6 +114,22 @@ def test_header_counts_repos_and_dirty_ones():
     panel = _panel([_dirty("api", 1), _state("docs")])
 
     assert panel._header_detail(len(panel.content)) == "2 repos · 1 dirty · 1/3"
+
+
+def test_a_file_row_starts_in_the_repository_name_column():
+    panel = _panel([_dirty("api", 1)])
+
+    lines = _painted(panel)
+
+    assert lines[2].index("M") == lines[1].index("api")
+
+
+def test_a_staged_file_letter_sits_one_column_before_the_name():
+    panel = _panel([_state("api", files=[("M ", "api/x.py")])])
+
+    lines = _painted(panel)
+
+    assert lines[2].index("M") == lines[1].index("api") - 1
 
 
 def test_long_paths_keep_their_file_name():
@@ -167,6 +186,68 @@ def test_fold_hides_the_files_of_the_section_under_the_cursor():
     assert len(panel.content) == before
 
 
+def test_fold_all_hides_every_section_then_brings_them_back():
+    panel = _panel([_dirty("api", 3), _dirty("web", 2)])
+    before = len(panel.content)
+
+    panel.fold_all()
+
+    assert [row.kind for row in panel._rows] == ["repo", "repo"]
+    assert all(row.collapsed for row in panel._rows)
+
+    panel.fold_all()
+
+    assert len(panel.content) == before
+
+
+def test_fold_all_after_folding_one_section_folds_the_rest():
+    panel = _panel([_dirty("api", 3), _dirty("web", 2)])
+    panel.fold()  # api is folded, web is not
+
+    panel.fold_all()
+
+    assert [row.kind for row in panel._rows] == ["repo", "repo"]
+
+
+def test_fold_all_leaves_clean_and_unusable_sections_alone():
+    panel = _panel([_dirty("api", 2), _state("docs"), _state("gone", state="missing")])
+
+    panel.fold_all()
+
+    assert [row.kind for row in panel._rows] == ["repo", "repo", "repo"]
+    # Nothing else was folded, so the next press unfolds instead of folding.
+    panel.fold_all()
+    assert [row.kind for row in panel._rows][:3] == ["repo", "file", "file"]
+
+
+def test_fold_all_on_an_empty_workspace_does_nothing():
+    panel = _panel([])
+
+    panel.fold_all()
+
+    assert panel.content == []
+
+
+def test_fold_all_keeps_the_cursor_on_screen():
+    panel = _panel([_dirty("api", 300), _state("docs")])
+    panel.fold_all()  # one row per repository
+    panel.curr_no = 1  # the second repository
+
+    panel.fold_all()  # unfold: the cursor row is now 300 rows down
+
+    assert panel.curr_no == len(panel._rows) - 1
+    assert panel._r_start > 0
+
+
+def test_resizing_shorter_scrolls_the_cursor_into_view():
+    panel = _panel([_dirty("api", 40)])
+    panel.curr_no = 30
+
+    panel.resize((92, 10))
+
+    assert panel._r_start > 0
+
+
 def test_app_level_write_keys_ask_for_the_repo_to_be_opened():
     """The refusal lives on the app's actions, not on this panel's keymap.
 
@@ -179,6 +260,7 @@ def test_app_level_write_keys_ask_for_the_repo_to_be_opened():
 
     assert "u" not in displayed
     assert "P" not in displayed
+    assert {"z", "Z"} <= displayed
     assert "Enter" in displayed
 
 
@@ -300,15 +382,12 @@ def test_narrow_rows_drop_the_right_hand_column_but_keep_file_labels():
     assert file_right == []  # then every right-hand column
 
 
-def test_summary_row_names_the_repo_and_the_rest_of_the_changes():
+def test_a_short_terminal_keeps_every_file_row_and_scrolls():
     panel = _panel([_dirty("api", 30)])
     panel.resize((92, 8))
 
-    _left, main, right = panel.describe_row(len(panel._rows) - 1, False)
-
-    assert panel._rows[-1].kind == "hidden"
-    assert main[0].text.endswith("more")
-    assert right == []
+    assert panel._rows[1].kind == "file"
+    assert sum(1 for row in panel._rows if row.kind == "file") == 30
 
 
 def test_a_status_record_shorter_than_two_columns_does_not_crash():
@@ -456,13 +535,13 @@ def test_a_wide_cjk_path_still_fits_the_row():
         assert main[0].text.endswith("处理程序.py")
 
 
-def test_the_repo_arrow_shares_the_column_with_file_icons():
+def test_file_rows_shift_the_icon_by_the_indent():
     panel = _panel([_dirty("api", 1)])
 
     repo_lanes = "".join(segment.text for segment in panel.describe_row(0, False)[0])
     file_lanes = "".join(segment.text for segment in panel.describe_row(1, False)[0])
 
-    assert repo_lanes.index("▼") == file_lanes.index("·")
+    assert file_lanes.index("·") == repo_lanes.index("▼") + wcswidth(PATH_INDENT)
 
 
 def test_the_timer_does_not_probe_after_the_panel_is_gone():
