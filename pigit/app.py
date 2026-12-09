@@ -1018,17 +1018,6 @@ class PigitApplication(Application):
 
         run_async(worker, apply)
 
-    def _side_preview_for_active(self) -> Component | None:
-        """Return the one large-screen side panel for the current tab, or None."""
-        if self._is_detail_open() or not self._is_large_screen:
-            return None
-        active = resolve_presentation_leaf(self._tab_view.visible)
-        if isinstance(active, (StatusPanel, StashPanel, WorkspacePanel)):
-            return self._preview_panel if self._diff_preview_wanted else None
-        if isinstance(active, BranchPanel):
-            return self._log_graph_preview if self._log_graph_wanted else None
-        return None
-
     def _apply_body_widths(self, cols: int) -> None:
         """Update SplitPane detail and widths for the active tab."""
         if self._is_detail_open():
