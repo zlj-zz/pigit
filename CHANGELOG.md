@@ -1,5 +1,27 @@
 # Changelog of pigit
 
+## 2.14.0 (2026-12-08)
+
+### Features
+
+- **pigit starts in a directory that is not a repository.** A product checkout usually holds several repositories side by side, and running pigit in that parent directory failed with "not a git repository" even though every repository under it is one. A `.pigit-workspace.toml` in the parent names the members — declared, never discovered — and `-w/--workspace` points at one from anywhere. The config file wins over the `git rev-parse` probe rather than the other way round: that probe walks upwards, so a parent directory carrying a `.git` of its own (a monorepo root, a dotfiles home) would otherwise make workspace mode unreachable with no hint at all. A rejected config always says why and adds a line naming the fallback, because the next thing the user sees is "not a git repository" and the two have to be connected. `PIGIT_NO_WORKSPACE=1` ignores the file entirely, for a stray config above a repository that should keep starting in single-repo mode.
+- **The overview page shows every member repository at once.** It is the sixth tab, so `1`-`5` keep the meaning they had; Tab totals come from the panel ring, so the header reads `Workspace [6/6]` without a second counter to keep in step. Rows come from one `git status --porcelain=v1 -z --branch -u` per member and no view model is involved, which is what lets the page list a repository the session has not opened. Clean repositories take one line, a repository with more than fifty changes starts folded, and the rest share whatever rows the terminal has left; the excess collapses into one summary line instead of pushing the next repository off screen. Paths are truncated from the left, because the framework cuts the tail and that is the one part of a path that identifies the file.
+- **The side preview works on the overview page.** `Ctrl+P` on a wide terminal shows the diff of the row under the cursor, from that row's own checkout — the side is derived from the porcelain status the row already carries, the same rule Status applies, so a row previews exactly what opening it would show. It is a read, which is what makes it possible at all: no session, no working-tree gate, no view model. Staleness is keyed by repository, path and status, since two checkouts share file paths and a file that flips between staged and unstaged is a different diff.
+- **`@` lists the workspace members instead of the global managed list.** The key cannot silently walk the user out of the workspace it was pressed in. Rows paint from config order immediately and gain branch, dirty markers and change counts once the background probe lands; the row formatter and the picker entries are the ones the managed-repo list already uses, so there is no second layout to keep in sync.
+- **`6` explains itself outside a workspace.** The overview only exists in workspace mode, so the key is a no-op everywhere else — and now says which file would create one instead of doing nothing.
+
+### Improvements
+
+- **Repository-wide actions refuse on the overview page.** The page lists every repository while the session has one open, so `P`, `F`, `u`, `B` and the sequencer controls would land on that one while the cursor points at another; undo is the worst of them, since its confirmation names the action and not the repository. The refusal lives on the actions rather than on six keys bound to the page: Help sizes its key column from the widest row, so one six-key row pushed every description in the table a column left, and a keymap could not cover the actions that have no key at all (fetch, rebase abort, cherry-pick continue).
+- **`Tab` / `Shift+Tab` descriptions no longer enumerate the page names.** They said "Status, Stash, Branch, Commit, Graph", which was wrong as soon as a sixth page existed and was copied verbatim into generated keybinding comments.
+- **The Welcome sheet lists the overview page, and only when it exists.** The panel table is hardcoded, so a page missing from it was invisible to new users; a page listed where it cannot open is worse than none.
+
+### Bug Fixes
+
+- **A workspace config that names an unusable default still starts.** The default repository is now resolved by trying each member until one confirms, so a `default` pointing at a directory nobody cloned no longer refuses to open the ones that are there.
+- **A workspace config that no member can satisfy says so, per member.** It used to fall through to "not a git repository (or any of the parent directories)", which is true and useless: the members are now listed with the reason git gave, so a typo in the config and a directory without `git init` are told apart.
+- **A clean repository appears the moment it turns dirty.** Folding was decided once per repository and never revised, so a repository that started clean stayed folded after someone edited it and its file rows never appeared.
+
 ## 2.13.0 (2026-11-13)
 
 ### Features
