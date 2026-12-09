@@ -46,6 +46,7 @@ class TestCollectAllActionBindings:
             "log_ref",
             "inspector",
             "welcome",
+            "workspace",
         }
 
     def test_ast_scan_finds_no_unregistered_keymaps(self):

@@ -27,6 +27,7 @@ from .app_worktree_picker import WorktreePickerSheet
 from .app_stash import StashPanel
 from .app_welcome import WelcomeSheet
 from .app_status import StatusPanel
+from .app_workspace import WorkspacePanel
 
 # The classes that declare a ``keymap_namespace``; the namespace itself is read
 # from each class (single source) rather than duplicated here.
@@ -38,6 +39,7 @@ _KEYMAP_CLASSES: tuple[type, ...] = (
     CommitPanel,
     ContributionPanel,
     DiffViewer,
+    WorkspacePanel,
     RebasePanel,
     RecentActionsPanel,
     RepoSwitcherSheet,

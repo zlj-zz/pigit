@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import TYPE_CHECKING
 
 from .config import get_config
@@ -16,6 +17,7 @@ from .cmdparse.parser import argument, command
 
 if TYPE_CHECKING:
     from .cmdparse.parser import Namespace
+    from .workspace_config import WorkspaceConfig
 
 
 _TOOLS_GROUP = "tools"
@@ -58,11 +60,15 @@ ctx = _bootstrap_config()
 _repo_bootstrapped = False
 
 
-def _ensure_repo_bootstrap() -> None:
+def _ensure_repo_bootstrap(workspace: "WorkspaceConfig | None" = None) -> None:
     """Run the repo-layer bootstrap (auto-append) once, on demand.
 
     Only repo-touching commands (TUI / counter / repo) reach this; ``-v``
     and config/report/create_config never probe git here.
+
+    Args:
+        workspace: Resolved workspace for the TUI branch. Its first repository
+            is registered instead of the current directory's, which has none.
     """
     global _repo_bootstrapped
     if _repo_bootstrapped:
@@ -70,7 +76,7 @@ def _ensure_repo_bootstrap() -> None:
     _repo_bootstrapped = True
     from .hook import before_hook
 
-    before_hook(ctx)
+    before_hook(ctx, workspace=workspace)
 
 
 def _repo_handler():
@@ -120,6 +126,14 @@ def _color_index(count: int) -> str:
     "-i --information",
     action="store_true",
     help="Show some information about the current git repository.",
+)
+@argument(
+    "-w --workspace",
+    type=str,
+    metavar="PATH",
+    help="""Start the TUI in a workspace: PATH holds .pigit-workspace.toml,
+    or is that file itself. Without it a config file is looked for upwards.
+    """,
 )
 @argument(
     "-c --count",
@@ -314,11 +328,26 @@ def pigit(args: Namespace, _) -> None:
     else:
         from .termui import set_key_overrides
         from .handlers import TuiHandler
+        from .workspace_config import resolve_workspace
 
-        _ensure_repo_bootstrap()
+        workspace = resolve_workspace(getattr(args, "workspace", None))
+        for warning in workspace.warnings:
+            print(f"pigit: {warning}", file=sys.stderr)
+        if workspace.config is None and workspace.warnings:
+            # Without this the user sees "not a git repository" next and has no
+            # reason to connect the two.
+            print(
+                "pigit: no workspace started; falling back to single-repository mode",
+                file=sys.stderr,
+            )
+
         set_key_overrides(ctx.config.get().app.keybindings)
-        handler = TuiHandler(ctx)
+        handler = TuiHandler(ctx, workspace=workspace.config)
         if handler.preprocess():
+            # Deferred until the TUI can actually start: the bootstrap probes
+            # git and writes repos.json, which is wasted work on a platform
+            # where the TUI refuses to run at all.
+            _ensure_repo_bootstrap(workspace.config)
             handler.execute()
 
 

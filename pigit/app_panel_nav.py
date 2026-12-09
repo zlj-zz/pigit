@@ -34,6 +34,7 @@ class PanelNavigator:
         get_commit_panel: Callable[[], CommitPanel],
         get_graph_panel: Callable[[], ContributionPanel],
         get_worktree_busy: Callable[[], bool],
+        get_workspace_panel: Callable[[], Component | None] | None = None,
     ) -> None:
         self._get_tab_view = get_tab_view
         self._get_status_panel = get_status_panel
@@ -42,16 +43,23 @@ class PanelNavigator:
         self._get_commit_panel = get_commit_panel
         self._get_graph_panel = get_graph_panel
         self._get_worktree_busy = get_worktree_busy
+        #: The overview page exists only in workspace mode, and it lives at the
+        #: end of the ring so the number keys 1-5 keep their meaning.
+        self._get_workspace_panel = get_workspace_panel
 
     def panel_ring(self) -> tuple[Component, ...]:
         """Return the panels that Tab/Shift+Tab cycle through, in order."""
-        return (
+        ring: tuple[Component, ...] = (
             self._get_status_panel(),
             self._get_stash_panel(),
             self._get_branch_panel(),
             self._get_commit_panel(),
             self._get_graph_panel(),
         )
+        workspace = (
+            self._get_workspace_panel() if self._get_workspace_panel is not None else None
+        )
+        return ring if workspace is None else (*ring, workspace)
 
     def ring_index(self) -> int | None:
         """Index in the panel ring from the product TabView (ignore Diff detail)."""
@@ -90,6 +98,11 @@ class PanelNavigator:
             "commit": self._get_commit_panel(),
             "graph": self._get_graph_panel(),
         }
+        workspace = (
+            self._get_workspace_panel() if self._get_workspace_panel is not None else None
+        )
+        if workspace is not None:
+            by_id["workspace"] = workspace
         return by_id.get(target)
 
     def cycle_panel(self, step: int) -> None:
