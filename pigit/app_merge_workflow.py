@@ -42,7 +42,8 @@ class MergeStepOutcome:
     message: str = ""
     conflict: bool = False
     pre_sha: str = ""
-    #: Set when the best-effort checkout back to source also failed.
+    #: Set when the best-effort checkout back to the branch the user was on
+    #: also failed.
     checkout_back_failed: str = ""
 
 
@@ -98,8 +99,16 @@ class MergeWorkflow:
         #: The completion callback must never release a gate it did not take.
         self._holds_worktree_gate = False
 
-    def on_merge_request(self, source: str, target: str) -> None:
-        """Callback from BranchPanel: confirm then execute merge workflow."""
+    def on_merge_request(self, source: str, target: str, back: str = "") -> None:
+        """Callback from BranchPanel: confirm then execute merge workflow.
+
+        Args:
+            source: Branch whose commits are merged in.
+            target: Branch that receives them and is pushed afterwards.
+            back: Branch to return to when the sequence ends; when omitted the
+                sequence never moves HEAD, so *target* is where it ends.
+        """
+        back = back or target
         git = self._get_git()
         if guard_bisect_active(git):
             return
@@ -126,10 +135,10 @@ class MergeWorkflow:
             def done(outcome: MergeStepOutcome) -> None:
                 self._release_worktree_gate()
                 hide_spinner()
-                self._apply_merge_outcome(outcome, source, target)
+                self._apply_merge_outcome(outcome, source, target, back)
 
             self._get_merge_task().start(
-                lambda: self._merge_worker(source, target),
+                lambda: self._merge_worker(source, target, back),
                 done,
                 label="Merge",
             )
@@ -143,7 +152,7 @@ class MergeWorkflow:
         self._holds_worktree_gate = False
         self._get_worktree_gate().release()
 
-    def _merge_worker(self, source: str, target: str) -> MergeStepOutcome:
+    def _merge_worker(self, source: str, target: str, back: str) -> MergeStepOutcome:
         """checkout target → pull → merge source, on a worker thread.
 
         Never raises. ``AsyncTask`` reports a failure to its error callback
@@ -151,7 +160,7 @@ class MergeWorkflow:
         worktree gate held and repo switching locked for the whole session.
         """
         try:
-            return self._merge_steps(source, target)
+            return self._merge_steps(source, target, back)
         except Exception as exc:
             # Last line of defence: ``AsyncTask`` sends a failure to the error
             # callback instead of ``done``, so anything escaping here would
@@ -161,42 +170,64 @@ class MergeWorkflow:
                 ok=False, step="merge", message=str(exc), conflict=False
             )
 
-    def _merge_steps(self, source: str, target: str) -> MergeStepOutcome:
+    def _merge_steps(self, source: str, target: str, back: str) -> MergeStepOutcome:
         """The sequence itself; see :meth:`_merge_worker` for the contract."""
         git = self._get_git()
-        steps = [
-            ("checkout", lambda: git.checkout_branch(target)),
-            ("pull", lambda: git.pull()),
-        ]
+        # Merging into the branch we already stand on needs no checkout; the
+        # other direction starts by moving HEAD onto the branch it fills.
+        steps = [("pull", self._pull_destination)]
+        if target != back:
+            steps.insert(0, ("checkout", lambda: git.checkout_branch(target)))
         for step, run in steps:
             try:
                 run()
             except Exception as exc:
-                return self._merge_failure(source, step, exc)
+                return self._merge_failure(step, exc, target, back)
         # The merge is the one HEAD-moving step: capture the pre-merge SHA so
         # the operation stays reversible. Conflicts are never recorded.
         try:
             pre_sha = git.resolve_head_sha()
             git.merge(source)
         except Exception as exc:
-            return self._merge_failure(source, "merge", exc)
+            return self._merge_failure("merge", exc, target, back)
         return MergeStepOutcome(ok=True, pre_sha=pre_sha)
 
+    def _pull_destination(self) -> None:
+        """Pull the branch about to receive the merge, when it tracks a remote.
+
+        A branch with no upstream has nothing to pull: ``git pull`` fails with
+        "There is no tracking information for the current branch" and would
+        abort a merge that has everything it needs locally.
+        """
+        git = self._get_git()
+        if git.has_upstream():
+            git.pull()
+
     def _merge_failure(
-        self, source: str, step: str, exc: Exception
+        self, step: str, exc: Exception, target: str, back: str
     ) -> MergeStepOutcome:
-        """Fold a failed step into an outcome, checking out back first."""
+        """Fold a failed step into an outcome, checking out back first.
+
+        The checkout back is only a repair when the sequence moved HEAD: when
+        *back* is the branch being merged into, the failure left the user
+        exactly where they were.
+        """
         message = str(exc)
+        conflict = "conflict" in message.lower()
+        # A checkout cannot succeed over an unmerged index, and that pending
+        # merge is exactly what continue-merge resumes from: asking git to
+        # return to *back* here would only add a second, misleading failure.
+        repair = back != target and not conflict
         return MergeStepOutcome(
             ok=False,
             step=step,
             message=message,
-            conflict="conflict" in message.lower(),
-            checkout_back_failed=self._try_checkout_back(source),
+            conflict=conflict,
+            checkout_back_failed=(self._try_checkout_back(back) if repair else ""),
         )
 
     def _apply_merge_outcome(
-        self, outcome: MergeStepOutcome, source: str, target: str
+        self, outcome: MergeStepOutcome, source: str, target: str, back: str
     ) -> None:
         """Report a finished merge sequence; runs on the main thread."""
         if not outcome.ok:
@@ -207,7 +238,7 @@ class MergeWorkflow:
                     kind=FeedbackKind.ERROR,
                 )
             if outcome.conflict:
-                self._store.set_branch_conflict(source, target)
+                self._store.set_branch_conflict(source, target, back)
                 show_toast(
                     "Conflict! Resolve in Status, then continue-merge",
                     duration=3.0,
@@ -222,18 +253,18 @@ class MergeWorkflow:
             )
             return
         self._get_record_rewind()(f"Merge {source} into {target}", outcome.pre_sha)
-        self.confirm_push_and_finish(target, source)
+        self.confirm_push_and_finish(target, back)
 
-    def confirm_push_and_finish(self, target: str, source: str) -> None:
-        """Alert confirm push, then checkout back to source branch after push completes."""
+    def confirm_push_and_finish(self, target: str, back: str) -> None:
+        """Alert confirm push, then return to *back* once the push settles."""
 
         def on_push_confirmed(confirmed: bool) -> None:
             if not confirmed:
-                self.finish_merge_checkout(target, source)
+                self.finish_merge_checkout(target, back)
                 return
 
             def after_push() -> None:
-                self.finish_merge_checkout(target, source)
+                self.finish_merge_checkout(target, back)
 
             self._network.run("push", on_complete=after_push)
 
@@ -245,23 +276,28 @@ class MergeWorkflow:
             # for an answer would leave the merge sequence hanging. Same shape
             # as NetworkGit's own no-upstream confirm.
             show_badge("Push skipped — a dialog was already open", duration=3.0)
-            self.finish_merge_checkout(target, source)
+            self.finish_merge_checkout(target, back)
 
-    def finish_merge_checkout(self, target: str, source: str) -> None:
-        """Checkout back to source and clear merge state after merge push step."""
+    def finish_merge_checkout(self, target: str, back: str) -> None:
+        """Checkout back to *back* and clear merge state after the push step."""
         # Reached after the push worker finished, so the event loop has been
         # running again in between: another rewrite may have started since the
         # entry check in on_merge_request.
         if guard_worktree_busy(self._get_worktree_gate().busy):
             return
         git = self._get_git()
-        try:
-            git.checkout_branch(source)
-        except GitError as exc:
-            show_toast(
-                f"Checkout back failed: {exc}", duration=3.0, kind=FeedbackKind.ERROR
-            )
-            return
+        # Merging a branch in never left HEAD, so *back* is already checked
+        # out: a checkout here would spawn a subprocess to do nothing.
+        if back != target:
+            try:
+                git.checkout_branch(back)
+            except GitError as exc:
+                show_toast(
+                    f"Checkout back failed: {exc}",
+                    duration=3.0,
+                    kind=FeedbackKind.ERROR,
+                )
+                return
         self._store.clear()
         # No navigation: the sequence ends where the user is. Whoever is
         # elsewhere chose to be there, and moving them back would undo that
@@ -292,6 +328,7 @@ class MergeWorkflow:
 
         target = state["target"]
         source = state["source"]
+        back = state.get("back") or source
         mode = state.get("mode", "branch")
 
         if git.is_merge_in_progress():
@@ -330,21 +367,21 @@ class MergeWorkflow:
             show_toast("Pull completed", duration=2.0, kind=FeedbackKind.SUCCESS)
             return
 
-        self.confirm_push_and_finish(target, source)
+        self.confirm_push_and_finish(target, back)
 
-    def _try_checkout_back(self, source: str) -> str:
-        """Best-effort checkout back to source branch on failure.
+    def _try_checkout_back(self, back: str) -> str:
+        """Best-effort checkout back to the branch the user was on.
 
         Runs on the merge worker, so it must not toast — it returns a
         description instead and the main thread reports it. Staying silent
-        would leave the user believing they are back on *source* when they are
+        would leave the user believing they are back on *back* when they are
         not, which is the worst possible moment to hide a second failure.
         """
         try:
-            self._get_git().checkout_branch(source)
+            self._get_git().checkout_branch(back)
         except Exception as exc:
             # Best-effort cleanup on an already-failing path: it must never
             # raise, or the exception escapes the worker and the gate is
             # never released.
-            return f"Could not return to {source}: {exc}"
+            return f"Could not return to {back}: {exc}"
         return ""

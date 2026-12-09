@@ -200,9 +200,10 @@ def test_merge_routes_to_merge_request(app):
         value=[SimpleNamespace(name="feature"), SimpleNamespace(name="main")]
     )
     app._branch_vm.current_branch.return_value = "main"
+    app._branch_vm.can_merge.return_value = (True, "")
     with patch.object(app, "_on_merge_request") as merge:
         app._on_palette_execute("merge feature")
-    merge.assert_called_once_with("feature", "main")
+    merge.assert_called_once_with("feature", "main", "main")
 
 
 def test_stage_already_staged_toasts(app):
@@ -246,3 +247,46 @@ def test_gitignore_calls_ignore(app):
         app._on_palette_execute("gitignore tmp.log")
     app._status_vm.ignore.assert_called_once_with(0)
     refresh.assert_called_once()
+
+
+def test_merge_on_a_detached_head_warns(app):
+    app._branch_vm.items = SimpleNamespace(
+        value=[SimpleNamespace(name="feature"), SimpleNamespace(name="main")]
+    )
+    app._branch_vm.current_branch.return_value = ""
+    with (
+        patch.object(app, "_on_merge_request") as merge,
+        patch("pigit.app.show_toast") as toast,
+    ):
+        app._on_palette_execute("merge feature")
+    merge.assert_not_called()
+    assert "Detached HEAD" in toast.call_args[0][0]
+
+
+def test_merge_of_the_current_branch_warns(app):
+    app._branch_vm.items = SimpleNamespace(
+        value=[SimpleNamespace(name="feature"), SimpleNamespace(name="main")]
+    )
+    app._branch_vm.current_branch.return_value = "main"
+    with (
+        patch.object(app, "_on_merge_request") as merge,
+        patch("pigit.app.show_toast") as toast,
+    ):
+        app._on_palette_execute("merge main")
+    merge.assert_not_called()
+    assert "Already on this branch" in toast.call_args[0][0]
+
+
+def test_merge_refuses_a_dirty_worktree(app):
+    app._branch_vm.items = SimpleNamespace(
+        value=[SimpleNamespace(name="feature"), SimpleNamespace(name="main")]
+    )
+    app._branch_vm.current_branch.return_value = "main"
+    app._branch_vm.can_merge.return_value = (False, "Stash the staged changes first")
+    with (
+        patch.object(app, "_on_merge_request") as merge,
+        patch("pigit.app.show_toast") as toast,
+    ):
+        app._on_palette_execute("merge feature")
+    merge.assert_not_called()
+    assert "Stash the staged changes first" in toast.call_args[0][0]

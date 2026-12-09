@@ -5,6 +5,10 @@ Release notes for **2.0.0 and later**. Older versions are in the repository
 
 ## 2.14.1 (2026-12-09)
 
+### Features
+
+- **`m` and `M` merge in either direction.** `m` used to be the only merge key, and it ran `git checkout` on the branch under the cursor, pulled it and merged the current branch into it -- a merge *out*, which then checked the old branch back out so the value of the key was easy to misread. It now takes the other direction as well: `m` merges the selected branch into the current one and stays there, `M` keeps the old behaviour, and both end on the branch the user was standing on. A remote ref is a legal source for `m` -- merging `origin/main` in is what the key is for -- but never a target. The command palette's `merge <branch>` follows the same rule instead of switching to the merged branch afterwards, and now runs the same guards as the key: a detached HEAD, the branch already checked out, or a dirty worktree each stop with a message instead of a failing checkout. The action id stays `branch.merge` (now on `M`) and the new direction is `branch.merge_from`, so a config that remapped `branch.merge` away from `m` and reused `m` for another action now has two actions on one key -- pigit reports that at startup rather than picking one.
+
 ### Improvements
 
 - **An unconsumed bubbled event logs at DEBUG instead of warning.** `bubble_event` warned for every event that reached the top of the parent chain unconsumed, but most of them are broadcasts rather than commands: `selection_changed` is published so header, footer and preview subscribers can update their own state and return `None`, so "nobody consumed it" is the normal case. It was the dominant line in the runtime log and every record was written and flushed to the rotating file on each keystroke; it is diagnostic detail now, and the default INFO configuration never writes it.
