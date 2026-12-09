@@ -4,6 +4,8 @@ Tests for PreviewPanel selection-changed subscriber.
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from pigit.app_diff import DiffType, DiffViewer
@@ -503,3 +505,156 @@ def test_set_vm_cancels_inflight_load_and_clears_request() -> None:
     task.cancel.assert_called_once()
     assert panel._load_task is None
     assert panel._request is None
+
+
+# ---- workspace rows preview a repository the session has not opened ----
+
+
+class _FakeWorkspacePanel(Component):
+    """Minimum a panel must offer to be previewed from the overview."""
+
+    def __init__(self, target, title: str = "api/x.py  Modified") -> None:
+        super().__init__(id="fake_workspace")
+        self._target = target
+        self._title = title
+
+    def preview_title(self) -> str:
+        return self._title
+
+    def preview_lines(self) -> list[str]:
+        return []
+
+    def preview_target(self):
+        return self._target
+
+
+def test_a_workspace_row_captures_the_repository_it_belongs_to():
+    panel = PreviewPanel(workspace_loader=lambda *_args: ([], DiffType.UNSTAGED))
+    target = _FakeWorkspacePanel(("/work/api", "src/x.py", " M"))
+
+    request = panel._capture_request(target)
+
+    assert request is not None
+    assert request.kind == "workspace"
+    assert request.repo_path == "/work/api"
+    assert request.rel == "src/x.py"
+    # The key decides staleness: repository, path, and which side of the index.
+    assert request.key == "/work/api\0src/x.py\0 M"
+
+
+def test_two_repositories_with_one_path_do_not_share_a_preview():
+    panel = PreviewPanel(workspace_loader=lambda *_args: ([], DiffType.UNSTAGED))
+    first = panel._capture_request(_FakeWorkspacePanel(("/work/api", "src/x.py", " M")))
+    second = panel._capture_request(_FakeWorkspacePanel(("/work/web", "src/x.py", " M")))
+
+    assert first is not None and second is not None
+    assert first.key != second.key
+
+
+def test_a_repo_row_has_nothing_to_preview():
+    panel = PreviewPanel(workspace_loader=lambda *_args: ([], DiffType.UNSTAGED))
+
+    assert panel._capture_request(_FakeWorkspacePanel(None)) is None
+
+
+def test_the_workspace_loader_reads_the_requested_checkout():
+    calls: list[tuple[str, str, str]] = []
+
+    def loader(repo_path, rel, xy):
+        calls.append((repo_path, rel, xy))
+        return ["diff line"], DiffType.STAGED
+
+    panel = PreviewPanel(workspace_loader=loader)
+    request = panel._capture_request(_FakeWorkspacePanel(("/work/api", "src/x.py", "M ")))
+
+    lines, diff_type, _sources = panel._load_lines(request)
+
+    assert calls == [("/work/api", "src/x.py", "M ")]
+    assert lines == ["diff line"]
+    assert diff_type is DiffType.STAGED
+
+
+def test_workspace_previews_are_not_gated_by_the_session_repo_token():
+    def guard(callback):
+        return callback
+
+    panel = PreviewPanel(
+        guard_async=guard, workspace_loader=lambda *_a: ([], DiffType.UNSTAGED)
+    )
+    request = panel._capture_request(_FakeWorkspacePanel(("/work/api", "x.py", " M")))
+
+    assert panel._guard_for(request) is None
+
+    stash = Stash(ref="stash@{0}", sha="abc123", msg="WIP")
+    session_request = panel._capture_request(
+        _FakeStashPanel([stash], curr_no=0, vm=_FakeStatusVM())
+    )
+    assert session_request is not None
+    assert panel._guard_for(session_request) is guard
+
+
+def test_a_workspace_key_changes_when_the_file_switches_sides():
+    panel = PreviewPanel(workspace_loader=lambda *_a: ([], DiffType.UNSTAGED))
+    staged = panel._capture_request(_FakeWorkspacePanel(("/work/api", "x.py", "M ")))
+    unstaged = panel._capture_request(_FakeWorkspacePanel(("/work/api", "x.py", " M")))
+
+    assert staged is not None and unstaged is not None
+    assert staged.key != unstaged.key
+
+
+def test_reload_ignores_workspace_previews():
+    """They belong to another repository and carry a status captured earlier;
+    the overview re-emits its selection after its own probe instead."""
+    panel = PreviewPanel(workspace_loader=lambda *_a: (["line"], DiffType.UNSTAGED))
+    panel._request = panel._capture_request(_FakeWorkspacePanel(("/work/api", "x.py", " M")))
+
+    with patch("pigit.app_diff_preview.run_async") as run_async:
+        panel.reload()
+
+    run_async.assert_not_called()
+
+
+def test_hiding_and_showing_the_preview_loads_again():
+    panel = PreviewPanel(workspace_loader=lambda *_a: (["line"], DiffType.UNSTAGED))
+    request = panel._capture_request(_FakeWorkspacePanel(("/work/api", "x.py", " M")))
+    panel._request = request
+
+    panel.reset()
+
+    assert panel._request is None
+
+
+def test_a_target_that_raises_does_not_escape():
+    class _Broken(Component):
+        def __init__(self) -> None:
+            super().__init__(id="broken")
+
+        def preview_title(self) -> str:
+            return "x.py"
+
+        def preview_lines(self) -> list[str]:
+            return []
+
+        def preview_target(self):
+            raise RuntimeError("boom")
+
+    panel = PreviewPanel(workspace_loader=lambda *_a: ([], DiffType.UNSTAGED))
+
+    assert panel._capture_request(_Broken()) is None
+
+
+def test_a_loader_returning_nothing_skips_the_sources():
+    panel = PreviewPanel(workspace_loader=lambda *_a: ([], DiffType.UNSTAGED))
+    request = panel._capture_request(_FakeWorkspacePanel(("/work/api", "x.py", " M")))
+
+    lines, _diff_type, sources = panel._load_lines(request)
+
+    assert lines == []
+    assert sources == {}
+
+
+def test_without_a_workspace_loader_there_is_nothing_to_show():
+    panel = PreviewPanel()
+    request = panel._capture_request(_FakeWorkspacePanel(("/work/api", "x.py", " M")))
+
+    assert panel._load_lines(request) == ([], DiffType.UNSTAGED, {})

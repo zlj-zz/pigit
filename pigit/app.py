@@ -87,6 +87,7 @@ from .app_diff_preview import PreviewPanel
 from .app_log_graph_preview import LogGraphPreview
 from .app_stash import StashPanel
 from .app_status import StatusPanel
+from .app_workspace import WorkspacePanel
 from .app_theme import THEME, report_nonerror, sheet_core
 from .git.managed_repos import ManagedRepos
 from .observe.overlay import should_defer_repo_refresh
@@ -99,6 +100,13 @@ from .session_history import (
     rewind_head,
 )
 from .config_data import AppConfig
+from .workspace import WorkspaceSnapshots, first_usable_repo, load_diff
+from .workspace_config import WorkspaceConfig
+
+#: Path name appended to a workspace root whose members are all unusable.
+#: ``confirm_repo("")`` falls back to the current directory, so an empty string
+#: cannot mean "bind nothing" — this path never is a repository, so it does.
+_EMPTY_WORKSPACE_SENTINEL = ".pigit-workspace-empty"
 
 # Chrome heights in rows. The layout heights (build_root) and the
 # top_chrome_pad / bottom_chrome_pad (setup_root) derive from these
@@ -185,6 +193,8 @@ class PigitApplication(Application):
     _graph_panel: ContributionPanel
     _diff_panel: DiffViewer
     _panel_nav: PanelNavigator
+    #: ``None`` outside workspace mode; the overview page is tab 6 there.
+    _workspace_panel: WorkspacePanel | None = None
 
     def __init__(
         self,
@@ -192,16 +202,24 @@ class PigitApplication(Application):
         git_api: GitApi | None = None,
         managed_repos: ManagedRepos | None = None,
         config: AppConfig,
+        workspace: WorkspaceConfig | None = None,
     ) -> None:
         super().__init__(input_takeover=True)
         set_theme(THEME)
         self._git_api = git_api or GitApi()
         self._managed_repos = managed_repos
+        #: Workspace mode: member repos replace the cwd as the repo source.
+        self._workspace = workspace
+        self._snapshots = (
+            WorkspaceSnapshots(workspace, self._git_api.executor)
+            if workspace is not None
+            else None
+        )
         # Undo stack must exist before RepoSession.build (Status/Branch VMs).
         self._session_history = SessionHistory(max_items=100, max_memory_mb=50)
         self._session = RepoSession.build(
             self._git_api,
-            None,
+            self._initial_repo_path(),
             self._session_history,
             commit_log_limit=config.commit_log_limit,
         )
@@ -291,6 +309,32 @@ class PigitApplication(Application):
         self._log_graph_wanted = config.log_graph_default
         self._preview_unsub: Callable[[], None] | None = None
 
+    def _initial_repo_path(self) -> str | None:
+        """Path the first session opens.
+
+        Returns:
+            The workspace's first usable repository, ``None`` to discover from
+            the current directory (single-repo mode), or a sentinel path that
+            cannot be a repository when no member is usable — which leaves the
+            session unbound so :meth:`run` can explain what to fix.
+        """
+        if self._workspace is None:
+            return None
+        usable = first_usable_repo(self._workspace, self._git_api)
+        if usable:
+            return usable
+        return os.path.join(self._workspace.root, _EMPTY_WORKSPACE_SENTINEL)
+
+    @property
+    def _workspace_switcher_repos(self) -> dict[str, dict]:
+        """Switcher rows for the workspace, before any git probe has run."""
+        if self._workspace is None:
+            return {}
+        return {
+            repo.name: {"path": repo.path, "meta": {}}
+            for repo in self._workspace.repos
+        }
+
     def build_root(self) -> Component:
         footer = AppFooter(theme=THEME, id="footer")
         footer.set_global_help(self._global_footer_entries())
@@ -305,6 +349,7 @@ class PigitApplication(Application):
             guard_async=self._guard_repo_async,
             source_loader=self._load_diff_source,
             get_repo_path=lambda: self._repo_path,
+            workspace_loader=self._workspace_diff_loader,
         )
         self._log_graph_preview = LogGraphPreview(
             id="log_graph_preview",
@@ -353,14 +398,27 @@ class PigitApplication(Application):
             on_file_picker=self.open_diff_file_picker,
             source_loader=self._load_diff_source,
         )
+        tabs: list[Component] = [
+            status_panel,
+            stash_panel,
+            branch_panel,
+            commit_panel,
+            graph_panel,
+        ]
+        if self._workspace is not None and self._snapshots is not None:
+            self._workspace_panel = WorkspacePanel(
+                snapshots=self._snapshots,
+                config=self._config,
+                get_focus_path=lambda: self._repo_path,
+                on_open=self._switch_repo,
+                refresh_sec=self._workspace.refresh_sec,
+                get_loop=lambda: self._loop,
+                id="workspace",
+            )
+            tabs.append(self._workspace_panel)
+
         self._tab_view = TabView(
-            children=[
-                status_panel,
-                stash_panel,
-                branch_panel,
-                commit_panel,
-                graph_panel,
-            ],
+            children=tabs,
             start="status",
             on_switch=self._on_tab_switch,
             id="tab_view",
@@ -401,6 +459,7 @@ class PigitApplication(Application):
             get_commit_panel=lambda: commit_panel,
             get_graph_panel=lambda: graph_panel,
             get_worktree_busy=lambda: self._session.worktree_gate.busy,
+            get_workspace_panel=lambda: self._workspace_panel,
         )
 
         # Most-recent anchored picker popup. Kept for tests/inspection (asserts
@@ -614,6 +673,10 @@ class PigitApplication(Application):
             )
 
         self._merge_state_store.try_restore(self._git.is_merge_in_progress)
+        if self._workspace_panel is not None:
+            # A workspace starts on the list of its repositories, which is the
+            # only page that shows more than the one repo the session opened.
+            self._tab_view.route_to(self._workspace_panel.id)
         self._maybe_show_welcome_on_first_run()
 
         if self._config.repo_observe and self._observe_host is not None:
@@ -779,6 +842,12 @@ class PigitApplication(Application):
         """Build a new RepoSession for ``path`` and apply it on the UI thread."""
         if self._switch_in_flight:
             return
+        if path and os.path.realpath(path) == os.path.realpath(self._repo_path or ""):
+            # The overview opens on the repo the session already has; rebuilding
+            # it would dispose the live session, drop every open sheet and lose
+            # the panel state for no gain.
+            self._tab_view.route_to("status")
+            return
         if not self._can_switch():
             return
         self._close_overlays()
@@ -871,26 +940,11 @@ class PigitApplication(Application):
         if self._log_graph_preview is not None:
             self._log_graph_preview.set_vm(session.branch_vm)
 
-    def _start_repo_observe(self) -> None:
-        """Delegate to ObserveHost.start()."""
-        if self._observe_host is not None:
-            self._observe_host.start()
-
     def _build_observe_roots(self):
         """Delegate to ObserveHost.build_roots()."""
         if self._observe_host is None:
             return []
         return self._observe_host.build_roots()
-
-    def _resync_observe_roots(self, *, reset: bool = False) -> None:
-        """Delegate to ObserveHost.resync_roots()."""
-        if self._observe_host is not None:
-            self._observe_host.resync_roots(reset=reset)
-
-    def _stop_repo_observe(self) -> None:
-        """Delegate to ObserveHost.stop()."""
-        if self._observe_host is not None:
-            self._observe_host.stop()
 
     def _on_observe_batch(self, batch) -> None:
         """Delegate to ObserveHost.on_batch()."""
@@ -949,23 +1003,12 @@ class PigitApplication(Application):
 
         run_async(worker, apply)
 
-    def _side_preview_for_active(self) -> Component | None:
-        """Return the one large-screen side panel for the current tab, or None."""
-        if self._is_detail_open() or not self._is_large_screen:
-            return None
-        active = resolve_presentation_leaf(self._tab_view.visible)
-        if isinstance(active, (StatusPanel, StashPanel)):
-            return self._preview_panel if self._diff_preview_wanted else None
-        if isinstance(active, BranchPanel):
-            return self._log_graph_preview if self._log_graph_wanted else None
-        return None
-
     def _apply_body_widths(self, cols: int) -> None:
         """Update SplitPane detail and widths for the active tab."""
         if self._is_detail_open():
             return
         active = resolve_presentation_leaf(self._tab_view.visible)
-        if isinstance(active, (StatusPanel, StashPanel)):
+        if isinstance(active, (StatusPanel, StashPanel, WorkspacePanel)):
             self._split_pane.set_detail(self._preview_panel)
             self._split_pane.set_detail_wanted(
                 self._is_large_screen and self._diff_preview_wanted
@@ -1066,32 +1109,46 @@ class PigitApplication(Application):
         self._focus_destination(self._graph_panel)
 
     @bind_action(
+        "goto_workspace", "6", desc="Switch to the workspace overview (workspaces only)"
+    )
+    def goto_workspace(self) -> None:
+        """Switch to the overview page, which exists only in workspace mode.
+
+        Routed directly instead of through ``_focus_destination``: that helper
+        refuses while a working-tree rewrite is in flight, and arriving at a
+        read-only page must not depend on what a panel is writing.
+        """
+        panel = self._workspace_panel
+        if panel is None:
+            show_toast(
+                "The workspace overview needs a workspace "
+                "(a .pigit-workspace.toml above this directory)",
+                duration=2.5,
+                kind=FeedbackKind.WARNING,
+            )
+            return
+        self._close_detail_if_open()
+        self._tab_view.route_to(panel.id)
+
+    @bind_action(
         "next_panel",
         "tab",
-        desc="Cycle to next panel (Status, Stash, Branch, Commit, Graph)",
+        desc="Cycle to the next panel",
     )
     def next_panel(self) -> None:
-        """Cycle focus to the next panel in the Status → Stash → Branch → Commit → Graph ring."""
+        """Cycle focus to the next panel in the panel ring."""
         self._close_detail_if_open()
         self._cycle_panel(1)
 
     @bind_action(
         "prev_panel",
         "shift tab",
-        desc="Cycle to previous panel (Status, Stash, Branch, Commit, Graph)",
+        desc="Cycle to the previous panel",
     )
     def prev_panel(self) -> None:
-        """Cycle focus to the previous panel in the Status → Stash → Branch → Commit → Graph ring."""
+        """Cycle focus to the previous panel in the panel ring."""
         self._close_detail_if_open()
         self._cycle_panel(-1)
-
-    def _panel_ring(self) -> tuple[Component, ...]:
-        """Return the panels that Tab/Shift+Tab cycle through, in order."""
-        return self._panel_nav.panel_ring()
-
-    def _ring_index(self) -> int | None:
-        """Index in the panel ring from the product TabView."""
-        return self._panel_nav.ring_index()
 
     def _focus_destination(self, panel: Component) -> None:
         """Route the product TabView to *panel*."""
@@ -1158,6 +1215,8 @@ class PigitApplication(Application):
     )
     def reverse_last_action(self) -> None:
         """Confirm, then reverse the most recent session action."""
+        if self.refuse_on_workspace_overview("Undo"):
+            return
         recent = self._session_history.peek(1)
         if not recent:
             show_toast(
@@ -1211,8 +1270,12 @@ class PigitApplication(Application):
 
         When search/overlays capture keys, ``@`` may be unreachable — use the
         Header RepoSlot click path instead (R6).
+
+        In workspace mode the sheet lists the workspace's own members instead of
+        the global managed list: ``@`` must not silently walk the user out of
+        the workspace they started in.
         """
-        if self._managed_repos is None:
+        if self._managed_repos is None and self._workspace is None:
             show_toast(
                 NO_MANAGED_REPOS_MSG,
                 duration=2.5,
@@ -1223,6 +1286,10 @@ class PigitApplication(Application):
             RepoSwitcherSheet,
             build_repo_switcher_entries,
         )
+
+        if self._workspace is not None:
+            self._open_workspace_switcher(RepoSwitcherSheet, build_repo_switcher_entries)
+            return
 
         # Open instantly with the stored branch list, then refresh the meta in
         # the background — a synchronous full refresh (several git probes per
@@ -1265,6 +1332,46 @@ class PigitApplication(Application):
                     cwd=self._repo_path,
                 )
             )
+
+        run_async(refresh_worker, apply_refresh)
+
+    def _open_workspace_switcher(self, sheet_cls, build_entries) -> None:
+        """Open the repo switcher over the workspace's own members.
+
+        Rows render from :meth:`WorkspaceSnapshots.as_managed_map` so the
+        existing row formatter is reused verbatim; the first paint shows paths
+        only, because probing N repositories must not run on the UI thread.
+        """
+        panel = sheet_cls(
+            entries=build_entries(
+                self._workspace_switcher_repos,
+                current_path=self._repo_path,
+                cwd="",
+            ),
+            on_switch=self._switch_repo,
+            on_toggle_mode=self.open_worktree_picker,
+        )
+        sheet = show_sheet(
+            panel,
+            title_core=sheet_core("Switch workspace repo"),
+            edge="bottom",
+            edge_fg=THEME.fg_accent,
+        )
+
+        snapshots = self._snapshots
+        if snapshots is None:
+            return
+        token = self._repo_token
+
+        def refresh_worker() -> dict[str, dict]:
+            return snapshots.as_managed_map()
+
+        def apply_refresh(repos: dict[str, dict]) -> None:
+            if token is not self._repo_token:
+                return  # repo switched under the refresh
+            if sheet is None or not sheet.open:
+                return  # switcher closed or replaced before the refresh landed
+            panel.set_entries(build_entries(repos, current_path=self._repo_path, cwd=""))
 
         run_async(refresh_worker, apply_refresh)
 
@@ -1529,6 +1636,8 @@ class PigitApplication(Application):
     @bind_action("bisect", "B", desc="Open bisect sheet", tip="Bisect")
     def open_bisect_sheet(self) -> None:
         """Open the bisect status/control sheet (``B``)."""
+        if self.refuse_on_workspace_overview("Bisect"):
+            return
         from .app_bisect import BisectSheet, guard_sequencer_active
 
         if guard_sequencer_active(self._git):
@@ -1621,6 +1730,8 @@ class PigitApplication(Application):
     )
     def open_recent_actions(self) -> None:
         """Open the RecentActionsPanel sheet overlay."""
+        if self.refuse_on_workspace_overview("Recent actions"):
+            return
         from .app_recent_actions import RecentActionsPanel
 
         def _on_done() -> None:
@@ -1664,24 +1775,27 @@ class PigitApplication(Application):
         if self._is_detail_open():
             return
         active = resolve_presentation_leaf(self._tab_view.visible)
-        if not isinstance(active, (StatusPanel, StashPanel, BranchPanel)):
+        if not isinstance(
+            active, (StatusPanel, StashPanel, BranchPanel, WorkspacePanel)
+        ):
             return
         cols, _ = terminal_size()
         if cols < self.LARGE_SCREEN_COLS:
             # The preview is a wide-screen convenience, not the only way to
             # see this content, so name the route that still works.
-            fallback = (
-                "Enter shows the full diff"
-                if isinstance(active, (StatusPanel, StashPanel))
-                else "The Graph tab has the log"
-            )
+            if isinstance(active, WorkspacePanel):
+                fallback = "Enter opens the repository"
+            elif isinstance(active, (StatusPanel, StashPanel)):
+                fallback = "Enter shows the full diff"
+            else:
+                fallback = "The Graph tab has the log"
             show_toast(
                 f"Preview needs {self.LARGE_SCREEN_COLS} columns. {fallback}",
                 duration=2.0,
                 kind=FeedbackKind.WARNING,
             )
             return
-        if isinstance(active, (StatusPanel, StashPanel)):
+        if isinstance(active, (StatusPanel, StashPanel, WorkspacePanel)):
             self._diff_preview_wanted = not self._diff_preview_wanted
             showing = self._diff_preview_wanted
             hidden = self._preview_panel
@@ -1693,6 +1807,8 @@ class PigitApplication(Application):
         if showing:
             if self._tab_view.visible is not None:
                 self._tab_view.visible.emit(EVT_SELECTION_CHANGED)
+        elif isinstance(hidden, PreviewPanel):
+            hidden.reset()  # drop the request too, or showing it again stays blank
         elif hidden is not None:
             hidden.clear()
         renderer = get_renderer()
@@ -1707,6 +1823,8 @@ class PigitApplication(Application):
         The snapshot build spawns several git subprocesses, so it runs on an
         AsyncTask worker; the sheet appears immediately with a loading hint.
         """
+        if self.refuse_on_workspace_overview("Inspect"):
+            return
         active = self.presentation_active()
         if not isinstance(active, InspectorHost):
             show_toast(
@@ -1800,11 +1918,15 @@ class PigitApplication(Application):
     )
     def push_upstream(self) -> None:
         """Push HEAD; confirm ``git push -u`` when no upstream is configured."""
+        if self.refuse_on_workspace_overview("Push"):
+            return
         self._network_git.run("push")
 
     @bind_action("pull", "F", desc="Pull current branch from upstream", tip="Pull")
     def pull_upstream(self) -> None:
         """Pull into HEAD from its configured upstream (non-interactive)."""
+        if self.refuse_on_workspace_overview("Pull"):
+            return
         self._network_git.run("pull")
 
     # Actions reached by name rather than by key. Binding them here is what
@@ -1814,35 +1936,51 @@ class PigitApplication(Application):
     @bind_action("fetch", desc="Fetch from remote")
     def fetch_remote(self) -> None:
         """Fetch without merging; the sequencer reports the outcome."""
+        if self.refuse_on_workspace_overview("Fetch"):
+            return
         self._sequencer.run_git_action("fetch")
 
     @bind_action("continue_merge", desc="Continue merge")
     def continue_merge_action(self) -> None:
         """Resume a merge whose conflicts have been resolved."""
+        if self.refuse_on_workspace_overview("Continue merge"):
+            return
         self._continue_merge()
 
     @bind_action("rebase_continue", desc="Continue rebase")
     def rebase_continue(self) -> None:
+        if self.refuse_on_workspace_overview("Continue rebase"):
+            return
         self._sequencer.run_rebase_control("continue")
 
     @bind_action("rebase_abort", desc="Abort rebase")
     def rebase_abort(self) -> None:
+        if self.refuse_on_workspace_overview("Abort rebase"):
+            return
         self._sequencer.run_rebase_control("abort")
 
     @bind_action("rebase_skip", desc="Skip rebase step")
     def rebase_skip(self) -> None:
+        if self.refuse_on_workspace_overview("Skip rebase step"):
+            return
         self._sequencer.run_rebase_control("skip")
 
     @bind_action("cherry_pick_continue", desc="Continue cherry-pick")
     def cherry_pick_continue(self) -> None:
+        if self.refuse_on_workspace_overview("Continue cherry-pick"):
+            return
         self._sequencer.run_cherry_pick_control("continue")
 
     @bind_action("cherry_pick_abort", desc="Abort cherry-pick")
     def cherry_pick_abort(self) -> None:
+        if self.refuse_on_workspace_overview("Abort cherry-pick"):
+            return
         self._sequencer.run_cherry_pick_control("abort")
 
     @bind_action("cherry_pick_skip", desc="Skip cherry-pick")
     def cherry_pick_skip(self) -> None:
+        if self.refuse_on_workspace_overview("Skip cherry-pick"):
+            return
         self._sequencer.run_cherry_pick_control("skip")
 
     def _on_palette_vm_items_changed(self, _items: object) -> None:
@@ -1933,6 +2071,36 @@ class PigitApplication(Application):
             self._on_follow_head(data["ref"])
             return True
         return self._event_bus.publish(action, **data)
+
+    def refuse_on_workspace_overview(self, verb: str) -> bool:
+        """Refuse a repository-wide action while the overview page has the keyboard.
+
+        The overview lists other repositories, so its cursor says nothing about
+        which repository the action would land in: pushing, undoing or aborting
+        a rebase from here would hit the session's repository while the user is
+        looking at a different one. Guarding the actions rather than binding
+        their keys on that page keeps Help's key column one key wide, and covers
+        the actions that have no key at all (fetch, rebase abort, ...).
+
+        Args:
+            verb: What the action would do, for the toast.
+
+        Returns:
+            True when the action was refused and must not run.
+        """
+        panel = self._workspace_panel
+        tab = getattr(self, "_tab_view", None)
+        # Identity, not ``presentation_active()``: that walks the component tree
+        # looking for a leaf, and these actions run before the UI exists in
+        # tests and during teardown, where the walk has nothing to stop it.
+        if panel is None or tab is None or getattr(tab, "visible", None) is not panel:
+            return False
+        show_toast(
+            f"{verb} — press Enter to open that repository first",
+            duration=2.5,
+            kind=FeedbackKind.WARNING,
+        )
+        return True
 
     def _resolve_active_panel(self) -> Component | None:
         """Return the currently presented active panel, or None."""
@@ -2179,10 +2347,6 @@ class PigitApplication(Application):
     def _network_sync_busy(self, value: bool) -> None:
         self._network_git.busy = value
 
-    def _handle_pull_conflict(self, message: str) -> None:
-        """Delegate to NetworkGit.handle_pull_conflict()."""
-        self._network_git.handle_pull_conflict(message)
-
     def _refresh_git_vms(self) -> None:
         """Refresh Status, Branch, and Commit VMs (safe while a palette overlay is open)."""
         self._status_vm.refresh()
@@ -2200,6 +2364,17 @@ class PigitApplication(Application):
     def _record_rewind(self, description: str, pre_sha: str) -> None:
         """Record a HEAD-moving operation for later ``u`` reversal."""
         push_rewind(self._session_history, description, pre_sha, panel_hint="Branch")
+
+    def _workspace_diff_loader(
+        self, repo_path: str, rel: str, xy: str
+    ) -> tuple[list[str], DiffType]:
+        """Diff one file of any workspace repository (worker thread).
+
+        Delegates to :func:`pigit.workspace.load_diff`, which derives the diff
+        side from the porcelain status instead of from a view model — the
+        overview previews repositories the session has not opened.
+        """
+        return load_diff(self._git_api, repo_path, rel, xy)
 
     def _load_diff_source(
         self,
@@ -2229,16 +2404,41 @@ class PigitApplication(Application):
         """Delegate to MergeWorkflow.confirm_push_and_finish()."""
         self._merge_workflow.confirm_push_and_finish(target, source)
 
-    def _finish_merge_checkout(self, target: str, source: str) -> None:
-        """Delegate to MergeWorkflow.finish_merge_checkout()."""
-        self._merge_workflow.finish_merge_checkout(target, source)
-
     def _continue_merge(self) -> None:
         """Delegate to MergeWorkflow.continue_merge()."""
         self._merge_workflow.continue_merge()
 
+    def _report_unusable_workspace(self) -> None:
+        """Explain why a workspace could not produce a repository to open.
+
+        A silently empty TUI is the worst outcome here: every member is listed
+        with the reason git gave, so a typo in the config file and a directory
+        nobody ran ``git init`` in are told apart without reading logs. Paths go
+        through ``echo_plain`` because markup would eat any ``@`` in them.
+        """
+        workspace = self._workspace
+        if workspace is None:
+            return
+        console = Console()
+        console.echo("@bold(@red(fatal:)) no usable repository in workspace")
+        console.echo_plain(f"  workspace: {workspace.root}")
+        console.echo_plain(f"  config:    {workspace.path}")
+        console.echo_plain("")
+        states = self._snapshots.probe() if self._snapshots is not None else []
+        for state in states:
+            reason = state.error or state.state
+            console.echo_plain(f"  {state.name:<16} {reason:<30} {state.path}")
+        console.echo_plain("")
+        console.echo(
+            "@dim(Fix @green([workspace].repos) in the config file,"
+            " or run @green(git init) in one of the listed paths.)"
+        )
+
     def run(self):
         if not self._repo_path:
+            if self._workspace is not None:
+                self._report_unusable_workspace()
+                return
             Console().echo(
                 "@bold(@red(fatal:)) not a git repository"
                 " (or any of the parent directories): .git\n"

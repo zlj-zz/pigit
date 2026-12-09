@@ -8,6 +8,7 @@ Date: 2026-05-26
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 from collections.abc import Callable
@@ -27,6 +28,8 @@ from pigit.termui.types import PreviewPayload
 from .app_diff import DiffSourceLoader, DiffType, DiffViewer
 from .app_types import guard_or_identity
 
+_logger = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from .viewmodels.status import IStatusViewModel
 
@@ -39,10 +42,16 @@ class _PreviewRequest:
     index that can drift when ``StatusViewModel`` refreshes.
     """
 
-    kind: Literal["status", "stash"]
+    kind: Literal["status", "stash", "workspace"]
     key: str
     title: str
     stash_ref: str | None = None
+    #: Workspace previews only: the repository the file belongs to, so the
+    #: load and the syntax-highlight sources are read from *that* checkout
+    #: rather than from whatever repository the session happens to have open.
+    repo_path: str = ""
+    rel: str = ""
+    xy: str = ""
 
 
 #: Diff lines, the type they were produced as, and the full side sources
@@ -70,6 +79,9 @@ class PreviewPanel(Component):
         ) = None,
         source_loader: DiffSourceLoader | None = None,
         get_repo_path: Callable[[], str] | None = None,
+        workspace_loader: (
+            Callable[[str, str, str], tuple[list[str], DiffType]] | None
+        ) = None,
         x: int = 1,
         y: int = 1,
         size: tuple[int, int] | None = None,
@@ -79,6 +91,9 @@ class PreviewPanel(Component):
         self._status_vm = status_vm
         self._guard_async = guard_async
         self._get_repo_path = get_repo_path
+        #: ``(repo_path, rel, xy) -> (lines, type)``; the overview page passes
+        #: one so a preview never needs a view model for that repository.
+        self._workspace_loader = workspace_loader
         self._diff_viewer = DiffViewer(
             x=1,
             y=1,
@@ -146,16 +161,33 @@ class PreviewPanel(Component):
         self._load_task = run_async(
             lambda: self._load_lines(request),
             guard_or_identity(
-                self._guard_async, lambda loaded: self._on_loaded(request, loaded)
+                self._guard_for(request), lambda loaded: self._on_loaded(request, loaded)
             ),
             label="Diff preview",
         )
         return True
 
+    def _guard_for(self, request: _PreviewRequest):
+        """Session-repo guard for status/stash, none for workspace previews.
+
+        The guard compares the open repository's token; a workspace row is not
+        about the open repository, so it would drop the result for no reason.
+        Those are protected by the request key instead.
+        """
+        return None if request.kind == "workspace" else self._guard_async
+
     def reload(self) -> None:
-        """Re-fetch the last Status/Stash preview (observe sink)."""
+        """Re-fetch the last Status/Stash preview (observe sink).
+
+        Workspace previews are skipped: they belong to another repository, the
+        observe that drives this call does not watch it, and the captured
+        status would be stale. The overview re-emits its selection after every
+        probe instead.
+        """
         request = self._request
-        if request is None or self._status_vm is None:
+        if request is None or request.kind == "workspace":
+            return
+        if self._status_vm is None:
             return
         if self._load_task is not None:
             self._load_task.cancel()
@@ -164,7 +196,7 @@ class PreviewPanel(Component):
         self._load_task = run_async(
             lambda: self._load_lines(request),
             guard_or_identity(
-                self._guard_async, lambda loaded: self._on_loaded(request, loaded)
+                self._guard_for(request), lambda loaded: self._on_loaded(request, loaded)
             ),
             label="Diff preview",
         )
@@ -200,6 +232,28 @@ class PreviewPanel(Component):
                 stash_ref=stash.ref,
             )
 
+        target_of = getattr(active, "preview_target", None)
+        if callable(target_of):
+            try:
+                target = target_of()
+            except Exception:
+                _logger.exception("preview_target failed for %r", type(active))
+                return None
+            if target is None:
+                return None
+            repo_path, rel, xy = target
+            return _PreviewRequest(
+                kind="workspace",
+                # The key decides staleness, so it has to carry the repository
+                # (two checkouts share file paths) and the status (a file that
+                # flips between staged and unstaged is a different diff).
+                key=f"{repo_path}\0{rel}\0{xy}",
+                title=title,
+                repo_path=repo_path,
+                rel=rel,
+                xy=xy,
+            )
+
         return None
 
     def _load_lines(self, request: _PreviewRequest) -> _PreviewLoad:
@@ -213,18 +267,25 @@ class PreviewPanel(Component):
         paint: fetched after the fact, they change the multi-line mask and the
         viewer repaints, which flickers the highlighting.
         """
-        vm = self._status_vm
-        if vm is None:
-            return [], DiffType.UNSTAGED, {}
-        if request.kind == "status":
-            lines, diff_type = vm.load_diff_by_path(request.key)
-        elif request.kind == "stash" and request.stash_ref is not None:
-            lines, diff_type = vm.load_stash_diff(request.stash_ref), DiffType.STASH
+        if request.kind == "workspace":
+            if self._workspace_loader is None:
+                return [], DiffType.UNSTAGED, {}
+            lines, diff_type = self._workspace_loader(
+                request.repo_path, request.rel, request.xy
+            )
         else:
-            return [], DiffType.UNSTAGED, {}
+            vm = self._status_vm
+            if vm is None:
+                return [], DiffType.UNSTAGED, {}
+            if request.kind == "status":
+                lines, diff_type = vm.load_diff_by_path(request.key)
+            elif request.stash_ref is not None:
+                lines, diff_type = vm.load_stash_diff(request.stash_ref), DiffType.STASH
+            else:
+                return [], DiffType.UNSTAGED, {}
         if not lines:
             return lines, diff_type, {}
-        repo_path = self._get_repo_path() if self._get_repo_path is not None else ""
+        repo_path = request.repo_path or self._current_repo_path()
         return (
             lines,
             diff_type,
@@ -232,6 +293,10 @@ class PreviewPanel(Component):
                 lines, repo_path=repo_path, diff_type=diff_type
             ),
         )
+
+    def _current_repo_path(self) -> str:
+        """Repository the session has open, or ``""``."""
+        return self._get_repo_path() if self._get_repo_path is not None else ""
 
     def _on_loaded(self, request: _PreviewRequest, loaded: _PreviewLoad) -> None:
         """Apply a completed load if the selection key is still current."""
@@ -243,23 +308,30 @@ class PreviewPanel(Component):
         if not lines:
             self.clear()
             return
+        # Box title, repository and diff side are updated even when the body is
+        # unchanged: two checkouts can hold identical content for one path, and
+        # a stale repository would resolve the syntax sources in the wrong one.
+        self.set_diff_type(diff_type)
+        self._sync_repo_context(request.repo_path)
+        self._diff_viewer.set_box_title(request.title)
         # The observe path reloads on every Status refresh; re-installing
         # identical content would reset the preview's scroll for nothing.
         if self._diff_viewer.is_showing(lines, diff_type):
             return
-        self.set_diff_type(diff_type)
-        self._sync_repo_context()
-        self._diff_viewer.set_box_title(request.title)
         self._diff_viewer.set_content(lines, sources=sources or None)
 
-    def _sync_repo_context(self) -> None:
-        """Push the current repo root into the inner viewer.
+    def _sync_repo_context(self, repo_path: str | None = None) -> None:
+        """Push a repository root into the inner viewer.
 
         The embedded viewer never receives EVT_GOTO, so its ``repo_path``
-        (used by the source loader) must be supplied here.
+        (used by the source loader) must be supplied here. ``repo_path`` is the
+        request's repository when it has one — a workspace row can belong to a
+        checkout other than the open one.
         """
-        if self._get_repo_path is not None:
-            self._diff_viewer.set_repo_path(self._get_repo_path())
+        path = repo_path if repo_path is not None else self._current_repo_path()
+        # Always pushed, including "": a leftover path would resolve the next
+        # file's syntax sources against the previous checkout.
+        self._diff_viewer.set_repo_path(path or "")
 
     def _cancel_load(self) -> None:
         """Invalidate any in-flight load so its result is dropped."""
@@ -284,6 +356,17 @@ class PreviewPanel(Component):
         """Clear the inner viewer."""
         self._diff_viewer.set_box_title("")
         self._diff_viewer.set_content([])
+
+    def reset(self) -> None:
+        """Drop the pending request as well as the content.
+
+        Hiding the preview and showing it again must reload: the request is
+        compared by value, so a kept one would suppress the reload and leave
+        the panel blank.
+        """
+        self._cancel_load()
+        self._request = None
+        self.clear()
 
     def resize(self, size: tuple[int, int]) -> None:
         """Give the inner DiffViewer the full preview size."""
