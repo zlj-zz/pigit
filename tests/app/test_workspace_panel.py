@@ -501,3 +501,53 @@ def test_the_timer_can_be_installed_again_after_the_loop_disappeared():
         panel.mount()
 
     assert loop.add_interval.call_count == 2
+
+
+# ---- side preview ----
+
+
+def test_a_file_row_points_the_preview_at_its_own_repository():
+    panel = _panel([_dirty("api", 1), _dirty("web", 2)])
+    panel.curr_no = 3  # first file row of web
+
+    assert panel.preview_target() == ("/work/web", "web/file0.py", " M")
+
+
+def test_a_repo_row_has_no_preview_target():
+    panel = _panel([_dirty("api", 1)])
+
+    assert panel.preview_target() is None
+    assert panel.preview_title() == ""
+
+
+def test_the_preview_title_names_the_file_and_its_status():
+    panel = _panel([_dirty("api", 1)])
+    panel.curr_no = 1
+
+    title = panel.preview_title()
+
+    assert title.startswith("api/api/file0.py")
+    assert title.endswith("Modified")
+
+
+def test_the_panel_satisfies_the_preview_protocol():
+    from pigit.termui.types import PreviewPayload
+
+    panel = _panel([_dirty("api", 1)])
+
+    assert isinstance(panel, PreviewPayload)
+    assert panel.preview_lines() == []  # loading is the preview panel's job
+
+
+def test_a_rebuild_re_emits_selection_changed_so_the_preview_follows():
+    from pigit.termui.types import EVT_SELECTION_CHANGED
+
+    panel = _panel([_dirty("api", 1)])
+    emitted: list[object] = []
+    panel.emit = lambda action, **kwargs: emitted.append(action)
+
+    panel._apply_states([_dirty("api", 2)])
+
+    # The side preview is driven by this event, and OptionList only emits it on
+    # cursor moves — a refresh can move the cursor by itself.
+    assert EVT_SELECTION_CHANGED in emitted

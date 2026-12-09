@@ -100,7 +100,7 @@ from .session_history import (
     rewind_head,
 )
 from .config_data import AppConfig
-from .workspace import WorkspaceSnapshots, first_usable_repo
+from .workspace import WorkspaceSnapshots, first_usable_repo, load_diff
 from .workspace_config import WorkspaceConfig
 
 #: Path name appended to a workspace root whose members are all unusable.
@@ -349,6 +349,7 @@ class PigitApplication(Application):
             guard_async=self._guard_repo_async,
             source_loader=self._load_diff_source,
             get_repo_path=lambda: self._repo_path,
+            workspace_loader=self._workspace_diff_loader,
         )
         self._log_graph_preview = LogGraphPreview(
             id="log_graph_preview",
@@ -1022,7 +1023,7 @@ class PigitApplication(Application):
         if self._is_detail_open() or not self._is_large_screen:
             return None
         active = resolve_presentation_leaf(self._tab_view.visible)
-        if isinstance(active, (StatusPanel, StashPanel)):
+        if isinstance(active, (StatusPanel, StashPanel, WorkspacePanel)):
             return self._preview_panel if self._diff_preview_wanted else None
         if isinstance(active, BranchPanel):
             return self._log_graph_preview if self._log_graph_wanted else None
@@ -1033,7 +1034,7 @@ class PigitApplication(Application):
         if self._is_detail_open():
             return
         active = resolve_presentation_leaf(self._tab_view.visible)
-        if isinstance(active, (StatusPanel, StashPanel)):
+        if isinstance(active, (StatusPanel, StashPanel, WorkspacePanel)):
             self._split_pane.set_detail(self._preview_panel)
             self._split_pane.set_detail_wanted(
                 self._is_large_screen and self._diff_preview_wanted
@@ -1802,24 +1803,27 @@ class PigitApplication(Application):
         if self._is_detail_open():
             return
         active = resolve_presentation_leaf(self._tab_view.visible)
-        if not isinstance(active, (StatusPanel, StashPanel, BranchPanel)):
+        if not isinstance(
+            active, (StatusPanel, StashPanel, BranchPanel, WorkspacePanel)
+        ):
             return
         cols, _ = terminal_size()
         if cols < self.LARGE_SCREEN_COLS:
             # The preview is a wide-screen convenience, not the only way to
             # see this content, so name the route that still works.
-            fallback = (
-                "Enter shows the full diff"
-                if isinstance(active, (StatusPanel, StashPanel))
-                else "The Graph tab has the log"
-            )
+            if isinstance(active, WorkspacePanel):
+                fallback = "Enter opens the repository"
+            elif isinstance(active, (StatusPanel, StashPanel)):
+                fallback = "Enter shows the full diff"
+            else:
+                fallback = "The Graph tab has the log"
             show_toast(
                 f"Preview needs {self.LARGE_SCREEN_COLS} columns. {fallback}",
                 duration=2.0,
                 kind=FeedbackKind.WARNING,
             )
             return
-        if isinstance(active, (StatusPanel, StashPanel)):
+        if isinstance(active, (StatusPanel, StashPanel, WorkspacePanel)):
             self._diff_preview_wanted = not self._diff_preview_wanted
             showing = self._diff_preview_wanted
             hidden = self._preview_panel
@@ -1831,6 +1835,8 @@ class PigitApplication(Application):
         if showing:
             if self._tab_view.visible is not None:
                 self._tab_view.visible.emit(EVT_SELECTION_CHANGED)
+        elif isinstance(hidden, PreviewPanel):
+            hidden.reset()  # drop the request too, or showing it again stays blank
         elif hidden is not None:
             hidden.clear()
         renderer = get_renderer()
@@ -2338,6 +2344,17 @@ class PigitApplication(Application):
     def _record_rewind(self, description: str, pre_sha: str) -> None:
         """Record a HEAD-moving operation for later ``u`` reversal."""
         push_rewind(self._session_history, description, pre_sha, panel_hint="Branch")
+
+    def _workspace_diff_loader(
+        self, repo_path: str, rel: str, xy: str
+    ) -> tuple[list[str], DiffType]:
+        """Diff one file of any workspace repository (worker thread).
+
+        Delegates to :func:`pigit.workspace.load_diff`, which derives the diff
+        side from the porcelain status instead of from a view model — the
+        overview previews repositories the session has not opened.
+        """
+        return load_diff(self._git_api, repo_path, rel, xy)
 
     def _load_diff_source(
         self,

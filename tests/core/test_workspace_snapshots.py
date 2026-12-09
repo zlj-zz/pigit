@@ -323,3 +323,82 @@ def test_first_usable_repo_returns_empty_when_nothing_confirms(tmp_path):
     workspace = _config(("api", str(api)))
 
     assert first_usable_repo(workspace, _confirms()) == ""
+
+
+# ---- diff loading for one file of any repository ----
+
+
+def _diff_git(text: str = "diff --git a/x b/x") -> Mock:
+    """GitApi double whose ``load_file_diff`` records its call."""
+    git_api = Mock()
+    git_api.load_file_diff.return_value = text
+    return git_api
+
+
+@pytest.mark.parametrize(
+    ("xy", "tracked", "cached", "diff_type"),
+    [
+        (" M", True, False, "unstaged"),  # worktree change
+        ("M ", True, True, "staged"),  # index change
+        ("MM", True, False, "unstaged"),  # both: the worktree side wins
+        ("A ", True, True, "staged"),  # new file, already added
+        (" D", True, False, "unstaged"),  # deleted, not staged
+        ("D ", True, True, "staged"),  # deleted from the index
+        ("R ", True, True, "staged"),  # rename
+        ("??", False, False, "unstaged"),  # untracked
+        ("UU", True, False, "unstaged"),  # conflict
+    ],
+)
+def test_load_diff_derives_the_same_side_the_status_panel_does(
+    xy, tracked, cached, diff_type
+):
+    from pigit.workspace import load_diff
+
+    git_api = _diff_git()
+
+    lines, result = load_diff(git_api, "/repo", "src/x.py", xy)
+
+    kwargs = git_api.load_file_diff.call_args.kwargs
+    assert kwargs["tracked"] is tracked
+    assert kwargs["cached"] is cached
+    assert kwargs["path"] == "/repo"
+    assert result.value == diff_type
+    assert lines == ["diff --git a/x b/x"]
+
+
+def test_load_diff_treats_a_failed_diff_as_no_diff():
+    """``load_file_diff`` reports failure as text; painting it would look like
+    a one-line change."""
+    from pigit.workspace import load_diff
+
+    lines, diff_type = load_diff(_diff_git("Can't get diff."), "/repo", "x", " M")
+
+    assert lines == []
+    assert diff_type.value == "unstaged"
+
+
+def test_load_diff_survives_a_status_shorter_than_two_columns():
+    from pigit.workspace import load_diff
+
+    lines, _diff_type = load_diff(_diff_git(), "/repo", "x", "")
+
+    assert lines == ["diff --git a/x b/x"]
+
+
+@needs_git
+def test_an_untracked_directory_is_listed_file_by_file(tmp_path):
+    """``-u`` keeps the overview counting the same files the Status panel does,
+    and a directory cannot be diffed at all."""
+    repo = tmp_path / "api"
+    (repo / "newdir").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    (repo / "newdir" / "a.py").write_text("a")
+    (repo / "newdir" / "b.py").write_text("b")
+
+    (state,) = WorkspaceSnapshots(_config(("api", str(repo))), LocalExecutor()).probe()
+
+    assert state.untracked == 2
+    assert sorted(rel for _xy, rel in state.files) == [
+        "newdir/a.py",
+        "newdir/b.py",
+    ]

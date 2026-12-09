@@ -11,6 +11,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from pigit.termui import (
+    EVT_SELECTION_CHANGED,
+    is_on_visible_paint_path,
     FeedbackKind,
     bind_action,
     palette,
@@ -212,6 +214,12 @@ class WorkspacePanel(OptionList):
         # Content strings exist for the counter and for filtering, not painting.
         self.set_content([row.identity()[0] + " " + row.rel for row in rows])
         self._restore_cursor(anchor)
+        # The rebuild can change which file sits under the cursor, and the side
+        # preview is driven by this event; ``OptionList`` only emits it on moves.
+        # Only while this page is the one being painted: a hidden tab emitting
+        # would hand the preview to whichever panel is actually on screen.
+        if self.is_mounted() and is_on_visible_paint_path(self):
+            self.emit(EVT_SELECTION_CHANGED)
 
     def _restore_cursor(self, anchor: tuple[str, str]) -> None:
         """Put the cursor back on the row it was on before the rebuild.
@@ -484,6 +492,37 @@ class WorkspacePanel(OptionList):
             Segment("…" + tail, fg=head.fg, style_flags=head.style_flags),
             *segments[1:],
         ]
+
+    def preview_title(self) -> str:
+        """Box title for the row under the cursor; empty when there is none."""
+        row = self._row_at_cursor()
+        if row is None or row.kind != "file":
+            return ""
+        state = self._state_for(row)
+        label = row.label
+        name = f"{row.repo_name}/{printable(row.rel)}"
+        if state is not None and state.branch:
+            name = f"{name}  {printable(state.branch)}"
+        return f"{name}  {label}" if label else name
+
+    def preview_lines(self) -> list[str]:
+        """Protocol member; the diff is loaded by the preview panel instead.
+
+        Returning the lines here would run ``git`` on the UI thread, and the
+        preview panel already loads them off it.
+        """
+        return []
+
+    def preview_target(self) -> tuple[str, str, str] | None:
+        """``(repo_path, rel, xy)`` of the file under the cursor, or ``None``.
+
+        Read by :class:`pigit.app_diff_preview.PreviewPanel` to load a diff for
+        a repository the session has not opened.
+        """
+        row = self._row_at_cursor()
+        if row is None or row.kind != "file" or not row.repo_path:
+            return None
+        return row.repo_path, row.rel, row.xy
 
     def get_footer_entries(self) -> list[tuple[str, str]]:
         """Hints while the overview owns the keyboard."""

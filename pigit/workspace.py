@@ -11,6 +11,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Literal
 
+from .app_types import DiffType
 from .ext.executor import DECODE, REPLY, WAITING
 from .workspace_config import WorkspaceConfig, WorkspaceRepo
 
@@ -20,6 +21,8 @@ _BRANCH_HEADER = "## "
 _SECOND_PATH_CODES = ("R", "C")
 #: Untracked marker in both the index and worktree column.
 _UNTRACKED = "??"
+#: What ``load_file_diff`` returns when it cannot produce a diff.
+_NO_DIFF = "Can't get diff."
 #: A column with no change, and the column separator of a porcelain record.
 _UNCHANGED = " "
 #: Conflict pairs git reports both ways round.
@@ -213,8 +216,11 @@ class ParsedStatus:
     file_count: int = 0
 
 
-#: NUL-terminated ``git status``; ``-z`` also stops git quoting odd paths.
-_STATUS_COMMAND = "git status --porcelain=v1 -z --branch"
+#: NUL-terminated ``git status``. ``-z`` also stops git quoting odd paths;
+#: ``-u`` lists untracked files individually instead of collapsing a new
+#: directory into one entry, which keeps the counts identical to the Status
+#: panel and keeps every row previewable (git cannot diff a directory).
+_STATUS_COMMAND = "git status --porcelain=v1 -z --branch -u"
 
 
 def parse_porcelain_status(text: str) -> ParsedStatus:
@@ -339,6 +345,42 @@ def printable(text: str) -> str:
     if text.isprintable():
         return text
     return "".join(char if char.isprintable() else "?" for char in text)
+
+
+def load_diff(
+    git_api, repo_path: str, rel: str, xy: str
+) -> tuple[list[str], DiffType]:
+    """One file's diff in any repository, from its porcelain status.
+
+    Mirrors the derivation ``StatusViewModel`` does privately: a file whose
+    only changes are in the index diffs against the index, anything else
+    against the worktree. No ``File`` object and no view model is involved,
+    which is what lets the overview preview a repository the session has not
+    opened.
+
+    Args:
+        git_api: Unbound ``GitApi``; the path is passed per call.
+        repo_path: Repository the file belongs to.
+        rel: Repository-relative path of the file.
+        xy: The two-column porcelain status of that file.
+
+    Returns:
+        The diff lines and the side they were taken from.
+    """
+    staged_only = len(xy) > 1 and xy[0] != _UNCHANGED and xy[1] == _UNCHANGED
+    text = git_api.load_file_diff(
+        rel,
+        tracked=xy != _UNTRACKED,
+        cached=staged_only,
+        plain=True,
+        path=repo_path,
+    )
+    if text == _NO_DIFF:
+        # ``load_file_diff`` reports its own failure as text; showing that
+        # sentence as the diff body would look like a one-line change.
+        return [], DiffType.UNSTAGED
+    diff_type = DiffType.STAGED if staged_only else DiffType.UNSTAGED
+    return text.splitlines(), diff_type
 
 
 def first_usable_repo(workspace: WorkspaceConfig, git_api) -> str:
