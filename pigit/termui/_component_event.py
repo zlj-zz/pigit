@@ -120,8 +120,9 @@ def _maybe_reestablish_focus(component: Component) -> None:
 def bubble_event(component: Component, action: EventType, **data) -> None:
     """Bubble an action event up through the parent chain.
 
-    Stops at the first ancestor whose ``on_event`` returns True.
-    If no handler consumes the event, logs a warning.
+    Stops at the first ancestor whose ``on_event`` returns True. Events are
+    fire-and-forget: an unconsumed event is not an error, so it is only logged
+    at debug level.
 
     Args:
         component: The component that originates the event.
@@ -135,7 +136,7 @@ def bubble_event(component: Component, action: EventType, **data) -> None:
             if handler(action, **data):
                 return
         node = node.parent
-    _logger.warning("Unhandled event %r from %s", action, type(component).__name__)
+    _logger.debug("Unhandled event %r from %s", action, type(component).__name__)
 
 
 def notify_children(component: Component, action: EventType, **data) -> None:
