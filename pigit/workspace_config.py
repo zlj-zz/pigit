@@ -97,32 +97,32 @@ class WorkspaceResolution:
     warnings: list[str] = field(default_factory=list)
 
 
-def find_workspace_file(start: str) -> str | None:
-    """Find the nearest ``.pigit-workspace.toml`` at or above ``start``.
+def workspace_file_in(directory: str) -> str | None:
+    """Return the ``.pigit-workspace.toml`` in *directory*, if it has one.
 
-    The walk reaches the filesystem root rather than stopping at ``$HOME``: a
-    workspace outside the home directory is legitimate, and a boundary that
-    depends on an environment variable is a rule users cannot predict.
+    Only that directory is consulted. A config above it is deliberately not
+    picked up: the workspace is the place you start pigit, so a repository
+    inside one still opens as a repository -- you are working in it, and the
+    overview is one ``cd ..`` away. Searching upwards would make the file
+    reachable from every repository underneath it, which is the opposite of
+    what a member checkout is for.
 
     Args:
-        start: Directory (or file inside one) to start from.
+        directory: Directory to look in.
 
     Returns:
         Absolute path of the config file, or ``None`` when there is none.
     """
     try:
         # Resolved, not just absolute: a symlinked cwd must still find the
-        # config next to its physical parent, which is where users put it.
-        current = Path(start).expanduser().resolve()
+        # config next to its physical parent.
+        current = Path(directory).expanduser().resolve()
     except OSError:
         return None
-    if current.is_file():
-        current = current.parent
-    for directory in (current, *current.parents):
-        candidate = directory / WORKSPACE_FILE_NAME
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    if not current.is_dir():
+        return None
+    candidate = current / WORKSPACE_FILE_NAME
+    return str(candidate) if candidate.is_file() else None
 
 
 def load_workspace(path: str) -> WorkspaceResolution:
@@ -183,14 +183,14 @@ def resolve_workspace(
     explicit: str | None = None,
     start: str | None = None,
 ) -> WorkspaceResolution:
-    """Resolve the workspace for ``start`` (default: the current directory).
+    """Resolve the workspace rooted at ``start`` (default: the current directory).
 
     ``explicit`` is the ``--workspace`` argument: a directory holding the config
     file, or the config file itself. It never falls back to discovery — a user
     who names a workspace and gets a different one would not know which.
 
     Args:
-        explicit: Path from ``--workspace``, or ``None`` to discover.
+        explicit: Path from ``--workspace``, or ``None`` to look in ``start``.
         start: Where discovery begins; defaults to the current directory.
 
     Returns:
@@ -209,7 +209,7 @@ def resolve_workspace(
             )
         return load_workspace(str(target))
 
-    found = find_workspace_file(start if start is not None else os.getcwd())
+    found = workspace_file_in(start if start is not None else os.getcwd())
     if found is None:
         return WorkspaceResolution()
     return load_workspace(found)
