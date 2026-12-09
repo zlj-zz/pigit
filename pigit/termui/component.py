@@ -379,7 +379,7 @@ class Component(ABC):
         """Bubble action up through parent chain to Application.
 
         Stops at the first ancestor whose ``on_event`` returns True.
-        If no handler consumes it, logs a warning.
+        An unconsumed event is only logged at debug level.
         """
         from ._component_event import bubble_event
 

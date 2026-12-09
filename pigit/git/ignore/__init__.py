@@ -1,17 +1,28 @@
 from __future__ import annotations
 
+from functools import lru_cache
 from shutil import get_terminal_size
 from pathlib import Path
 
-from .template import IGNORE_TEMPLATE
-
 __all__ = ("get_ignore_source", "create_gitignore")
+
+
+@lru_cache(maxsize=1)
+def _ignore_template() -> dict[str, str]:
+    """Load the static gitignore template dict on first use.
+
+    The template is a ~43KB / 2811-line source module that most ``pigit`` / ``g``
+    commands never read, so it must not be imported when this package is.
+    """
+    from .template import IGNORE_TEMPLATE
+
+    return IGNORE_TEMPLATE
 
 
 def get_ignore_source(t: str) -> str | None:
     """Get gitignore source follow type."""
 
-    return IGNORE_TEMPLATE.get(t)
+    return _ignore_template().get(t)
 
 
 def create_gitignore(
@@ -36,14 +47,15 @@ def create_gitignore(
                 2: not supported
     """
 
-    source = IGNORE_TEMPLATE.get(t.lower())
+    template = _ignore_template()
+    source = template.get(t.lower())
     path = Path(dir_path or ".").joinpath(file_name)
 
     if source is None:
 
         return 2, (
             f"Unsupported type: {t}\n"
-            f'Supported type: [{" ".join(IGNORE_TEMPLATE)}]. Case insensitive.'
+            f'Supported type: [{" ".join(template)}]. Case insensitive.'
         )
 
     if not (writing and path.parent.is_dir()):

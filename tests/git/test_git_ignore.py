@@ -1,6 +1,7 @@
 import pytest
 
-from pigit.git.ignore import get_ignore_source, create_gitignore, IGNORE_TEMPLATE
+from pigit.git.ignore import get_ignore_source, create_gitignore
+from pigit.git.ignore.template import IGNORE_TEMPLATE
 
 from paths import TEST_PATH
 

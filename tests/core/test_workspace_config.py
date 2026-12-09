@@ -16,7 +16,7 @@ from pigit.workspace_config import (
     MAX_REFRESH_SEC,
     NO_REFRESH,
     WORKSPACE_FILE_NAME,
-    find_workspace_file,
+    workspace_file_in,
     load_workspace,
     resolve_workspace,
 )
@@ -43,41 +43,40 @@ def workspace(tmp_path):
 # ---- discovery ----
 
 
-def test_find_in_start_directory(workspace):
+def test_the_workspace_root_has_the_file(workspace):
     root, config, _ = workspace
 
-    assert find_workspace_file(root) == config
+    assert workspace_file_in(root) == config
 
 
-def test_find_from_subdirectory(workspace):
-    root, config, _ = workspace
+def test_a_subdirectory_of_the_workspace_is_not_a_workspace(workspace):
+    """A repository inside a workspace opens as a repository: that is what a
+    member checkout is for, and the overview is one `cd ..` away."""
+    root, _config, _members = workspace
     deep = os.path.join(root, "api", "src", "deep")
 
-    assert find_workspace_file(deep) == config
+    assert workspace_file_in(deep) is None
 
 
-def test_find_from_file_path_uses_its_directory(workspace):
-    root, config, _ = workspace
-    start = os.path.join(root, "api", "handler.py")
+def test_a_path_that_is_not_a_directory_has_no_workspace(tmp_path):
+    config = tmp_path / WORKSPACE_FILE_NAME
+    config.write_text('[workspace]\nrepos = ["api"]\n')
 
-    assert find_workspace_file(start) == config
+    assert workspace_file_in(str(config)) is None
 
 
-def test_find_prefers_nearest(workspace):
-    root, config, _ = workspace
+def test_a_config_one_level_up_is_ignored(workspace):
+    root, _config, _members = workspace
     inner = os.path.join(root, "api")
-    inner_config = os.path.join(inner, WORKSPACE_FILE_NAME)
-    with open(inner_config, "w", encoding="utf-8") as handle:
-        handle.write('[workspace]\nrepos = ["."]\n')
 
-    assert find_workspace_file(inner) == inner_config
+    assert workspace_file_in(inner) is None
 
 
-def test_find_returns_none_when_absent(tmp_path):
+def test_no_file_means_none(tmp_path):
     lonely = tmp_path / "lonely"
     lonely.mkdir()
 
-    assert find_workspace_file(str(lonely)) is None
+    assert workspace_file_in(str(lonely)) is None
 
 
 # ---- parsing ----
@@ -321,13 +320,13 @@ def test_refresh_sec_coercion(tmp_path, raw, expected):
 # ---- resolution ----
 
 
-def test_resolve_finds_workspace_from_cwd_subdirectory(workspace):
-    root, _config, members = workspace
+def test_resolve_ignores_the_workspace_from_a_member_repository(workspace):
+    root, _config, _members = workspace
 
     resolution = resolve_workspace(None, os.path.join(root, "api"))
 
-    assert resolution.config is not None
-    assert resolution.config.repo_paths() == members
+    assert resolution.config is None
+    assert resolution.warnings == []
 
 
 def test_resolve_returns_empty_without_file(tmp_path):
