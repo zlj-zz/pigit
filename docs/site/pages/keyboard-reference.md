@@ -164,6 +164,7 @@ repositories. Every changed file of every member gets a row; the list scrolls.
 | ++shift+z++ | Fold or unfold every repository section |
 | ++enter++ | Open the repository under the cursor |
 | ++r++ | Re-read every repository's status now |
+| ++shift+y++ | Copy the row's absolute path |
 | ++ctrl+p++ | Diff preview of the row under the cursor |
 | ++question++ | Help |
 

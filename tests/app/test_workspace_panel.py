@@ -369,7 +369,9 @@ def test_no_timer_when_refresh_is_disabled():
 
 
 def test_narrow_rows_drop_the_right_hand_column_but_keep_file_labels():
-    panel = _panel([_dirty("api", 1)], )
+    panel = _panel(
+        [_dirty("api", 1)],
+    )
 
     panel.resize((92, 19))
     _left, _main, repo_right = panel.describe_row(0, False)
@@ -651,3 +653,46 @@ def test_resizing_does_not_emit_a_selection_change():
     panel.resize((120, 30))
 
     assert EVT_SELECTION_CHANGED not in emitted
+
+
+# ---- copy ----
+
+
+def _copied(panel: WorkspacePanel) -> str:
+    """The text ``copy_path`` hands the clipboard, run through its worker."""
+    with patch("pigit.app_workspace.run_async") as run:
+        panel.copy_path()
+    (work,) = run.call_args[0][:1]
+    with patch("pigit.app_workspace.copy_to_clipboard") as copy:
+        work()
+    return copy.call_args[0][0]
+
+
+def test_copy_takes_the_repository_path_of_a_repo_row():
+    panel = _panel([_dirty("api", 1)])
+    panel.curr_no = 0
+
+    assert _copied(panel) == "/work/api"
+
+
+def test_copy_takes_the_absolute_path_of_a_file_row():
+    panel = _panel([_dirty("api", 1)])
+    panel.curr_no = 1
+
+    assert _copied(panel) == "/work/api/api/file0.py"
+
+
+def test_copy_keeps_the_trailing_slash_of_an_untracked_directory():
+    panel = _panel([_state("api", files=[("??", "build/")])])
+    panel.curr_no = 1
+
+    assert _copied(panel) == "/work/api/build/"
+
+
+def test_copy_on_an_empty_workspace_does_nothing():
+    panel = _panel([])
+
+    with patch("pigit.app_workspace.run_async") as run:
+        panel.copy_path()
+
+    run.assert_not_called()

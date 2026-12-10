@@ -31,7 +31,12 @@ from .app_workspace_rows import (
     label_fg,
     status_fg,
 )
-from .ext.utils import adjudgment_type, resolve_icon, resolve_nerd_icons
+from .ext.utils import (
+    adjudgment_type,
+    copy_to_clipboard,
+    resolve_icon,
+    resolve_nerd_icons,
+)
 from .workspace import printable
 
 if TYPE_CHECKING:
@@ -184,7 +189,11 @@ class WorkspacePanel(OptionList):
         self._probing = False
         self.loading = False
         show_toast(
-            f"Workspace refresh failed: {exc}" if str(exc) else "Workspace refresh failed",
+            (
+                f"Workspace refresh failed: {exc}"
+                if str(exc)
+                else "Workspace refresh failed"
+            ),
             duration=3.0,
             kind=FeedbackKind.ERROR,
         )
@@ -206,9 +215,7 @@ class WorkspacePanel(OptionList):
             self._rebuild(anchor, announce=True)
         self.loading = False
 
-    def _rebuild(
-        self, anchor: tuple[str, str], *, announce: bool = False
-    ) -> None:
+    def _rebuild(self, anchor: tuple[str, str], *, announce: bool = False) -> None:
         """Recompute rows from the snapshots, then restore *anchor*.
 
         Args:
@@ -281,9 +288,7 @@ class WorkspacePanel(OptionList):
     def previous_item(self, step: int = 1) -> None:
         self.previous(step)
 
-    @bind_action(
-        "open", "enter", desc="Open this repository's panels", tip="Open"
-    )
+    @bind_action("open", "enter", desc="Open this repository's panels", tip="Open")
     def open_repo(self) -> None:
         """Open the repository of the row under the cursor."""
         row = self._row_at_cursor()
@@ -329,6 +334,34 @@ class WorkspacePanel(OptionList):
         """Force a probe now, bypassing the timer."""
         self.refresh()
 
+    @bind_action("copy_path", "Y", desc="Copy this row's path", tip="Copy path")
+    def copy_path(self) -> None:
+        """Copy the absolute path of the row under the cursor.
+
+        Absolute, unlike the Status panel's relative path: this page spans
+        repositories, so a bare relative path would not say which checkout it
+        belongs to.
+        """
+        row = self._row_at_cursor()
+        if row is None or not row.repo_path:
+            return
+        path = row.repo_path
+        if row.kind == "file":
+            path = f"{path.rstrip('/')}/{row.rel}"
+        run_async(
+            lambda: copy_to_clipboard(path),
+            lambda ok, copied=path: (
+                show_toast(f"Copied: {copied}", duration=1.5, kind=FeedbackKind.SUCCESS)
+                if ok
+                else show_toast(
+                    "Failed to copy to clipboard",
+                    duration=2.0,
+                    kind=FeedbackKind.ERROR,
+                )
+            ),
+            label="Copy path",
+        )
+
     # ---- painting -----------------------------------------------------
 
     def _header_detail(self, total: int) -> str | None:
@@ -336,9 +369,7 @@ class WorkspacePanel(OptionList):
         repos = len(self._states)
         if not repos:
             return None
-        dirty = sum(
-            1 for state in self._states if state.state == "ok" and state.dirty
-        )
+        dirty = sum(1 for state in self._states if state.state == "ok" and state.dirty)
         position = f"{min(self.curr_no + 1, total)}/{total}" if total else "0/0"
         return f"{repos} repos · {dirty} dirty · {position}"
 
@@ -460,7 +491,11 @@ class WorkspacePanel(OptionList):
 
     def _right_segments(self, row: WorkspaceRow) -> list[Segment]:
         if row.kind == "file":
-            return [Segment(printable(row.label), fg=label_fg(row.label))] if row.label else []
+            return (
+                [Segment(printable(row.label), fg=label_fg(row.label))]
+                if row.label
+                else []
+            )
         fg = (
             self.presentation_fg("muted")
             if row.collapsed
