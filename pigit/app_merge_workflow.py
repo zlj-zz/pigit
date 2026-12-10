@@ -143,7 +143,25 @@ class MergeWorkflow:
                 label="Merge",
             )
 
-        self._get_alert_dialog().alert(f"Merge {source} into {target}?", on_confirm)
+        self._get_alert_dialog().alert(
+            self._merge_prompt(source, target, back),
+            on_confirm,
+            kind=FeedbackKind.WARNING,
+            title=f"⇄ Merge {'in' if target == back else 'out'}",
+        )
+
+    @staticmethod
+    def _merge_prompt(source: str, target: str, back: str) -> str:
+        """Confirmation text: the direction, where it ends, what it runs.
+
+        The same wording holds for both directions -- only the arrow line and
+        the frame title differ -- because every branch is named once. The
+        outcome comes second and the rest is one short line, so the smallest
+        terminal (65x10) shows all three instead of clipping the outcome.
+        """
+        return (
+            f"{source}  →  {target}\n" f"You end on {back}.\n" "A push prompt follows."
+        )
 
     def _release_worktree_gate(self) -> None:
         """Release the session gate, but only if this workflow took it."""
@@ -269,7 +287,10 @@ class MergeWorkflow:
             self._network.run("push", on_complete=after_push)
 
         shown = self._get_alert_dialog().alert(
-            f"Push {target} to remote?", on_push_confirmed
+            self._push_prompt(target, back),
+            on_push_confirmed,
+            kind=FeedbackKind.WARNING,
+            title="↑ Push",
         )
         if not shown:
             # The confirm never appeared -- another modal was open -- so waiting
@@ -277,6 +298,15 @@ class MergeWorkflow:
             # as NetworkGit's own no-upstream confirm.
             show_badge("Push skipped — a dialog was already open", duration=3.0)
             self.finish_merge_checkout(target, back)
+
+    @staticmethod
+    def _push_prompt(target: str, back: str) -> str:
+        """Confirmation text: what leaves the machine and where it ends."""
+        return (
+            f"{target}  ↑  remote\n"
+            f"You end on {back}.\n"
+            "Only the merge commit is pushed."
+        )
 
     def finish_merge_checkout(self, target: str, back: str) -> None:
         """Checkout back to *back* and clear merge state after the push step."""

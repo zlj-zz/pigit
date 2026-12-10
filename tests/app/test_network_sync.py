@@ -200,7 +200,7 @@ def test_merge_push_chains_checkout_on_success(app):
 
     app._network_sync_task.start.side_effect = fake_start
 
-    def fake_alert(message, on_result, kind=None):
+    def fake_alert(message, on_result, kind=None, title=None):
         on_result(True)
         return True
 
@@ -232,7 +232,7 @@ def test_a_skipped_push_still_finishes_the_merge_sequence(app):
     and waits on it, so the refusal has to come back as "the attempt is over" --
     otherwise the flow never checks out back and never clears its state."""
     app._network_sync_busy = True
-    app._alert_dialog.alert = lambda message, on_result, kind=None: (
+    app._alert_dialog.alert = lambda message, on_result, kind=None, title=None: (
         on_result(True),
         True,
     )[1]
@@ -258,7 +258,7 @@ def test_a_confirm_that_never_shows_does_not_hang_the_sequence(app):
     """``alert`` returns False without registering the answer when another
     modal is already open. Waiting for an answer that cannot come would leave
     the merge sequence hanging with its state never cleared."""
-    app._alert_dialog.alert = lambda message, on_result, kind=None: False
+    app._alert_dialog.alert = lambda message, on_result, kind=None, title=None: False
     app._merge_state_store.clear = MagicMock(wraps=app._merge_state_store.clear)
     with (
         patch("pigit.app_merge_workflow.show_toast") as toast,
@@ -299,7 +299,7 @@ def test_merge_push_still_checkouts_back_on_push_failure(app):
 
     app._network_sync_task.start.side_effect = fake_start
 
-    def fake_alert(message, on_result, kind=None):
+    def fake_alert(message, on_result, kind=None, title=None):
         on_result(True)
         return True
 
@@ -344,7 +344,7 @@ def test_push_no_upstream_alert_confirm_runs_set_upstream(app):
     app._git.default_push_remote.return_value = "origin"
     app._git.push_set_upstream.side_effect = None
 
-    def fake_alert(message, on_result, kind=None):
+    def fake_alert(message, on_result, kind=None, title=None):
         assert "feature/fxk_api_count" in message
         assert "git push --set-upstream origin feature/fxk_api_count" in message
         assert kind is FeedbackKind.WARNING
@@ -374,7 +374,7 @@ def test_push_no_upstream_alert_cancel_skips_worker(app):
     app._git.default_push_remote.return_value = "origin"
     completed = []
 
-    def fake_alert(message, on_result, kind=None):
+    def fake_alert(message, on_result, kind=None, title=None):
         on_result(False)
         return True
 

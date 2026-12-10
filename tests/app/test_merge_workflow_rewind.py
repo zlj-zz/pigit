@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from pigit.app_merge_workflow import MergeWorkflow
 from pigit.git.api import GitError
+from pigit.termui.widgets import AlertDialogBody
 from pigit.viewmodels.base import WorktreeGate
 
 
@@ -195,3 +196,77 @@ def test_a_destination_without_upstream_is_not_pulled():
     assert outcome.ok is True
     git.pull.assert_not_called()
     git.merge.assert_called_once_with("origin/main")
+
+
+# ---- confirmation prompt ----
+
+
+def _idle_git() -> Mock:
+    """A git stub whose bisect/sequencer guards report nothing running."""
+    git = Mock()
+    git.bisect_status.return_value = None
+    git.sequencer_in_progress.return_value = None
+    return git
+
+
+def _prompt_for(source: str, target: str, back: str) -> tuple[str, dict]:
+    """The message and kwargs the workflow would show for one merge."""
+    dialog = Mock()
+    dialog.alert.return_value = True
+    workflow = _workflow(git=_idle_git(), record=Mock())
+    workflow._get_alert_dialog = lambda: dialog
+
+    workflow.on_merge_request(source, target, back)
+
+    return dialog.alert.call_args[0][0], dialog.alert.call_args.kwargs
+
+
+def test_merging_out_names_the_direction_and_the_outcome():
+    # The branch panel's M: the current branch is both source and destination
+    # of the return trip.
+    message, kwargs = _prompt_for("feature", "main", "feature")
+
+    assert kwargs["title"] == "⇄ Merge out"
+    assert kwargs["kind"].name == "WARNING"
+    assert "feature  →  main" in message
+    assert "You end on feature." in message
+
+
+def test_merging_in_names_the_direction_and_the_outcome():
+    # The branch panel's m and the palette: merging into the branch in use.
+    message, kwargs = _prompt_for("origin/main", "topic", "topic")
+
+    assert kwargs["title"] == "⇄ Merge in"
+    assert "origin/main  →  topic" in message
+    assert "You end on topic." in message
+
+
+def test_the_titles_two_directions_differ():
+    out_title = _prompt_for("feature", "main", "feature")[1]["title"]
+    in_title = _prompt_for("origin/main", "topic", "topic")[1]["title"]
+
+    assert out_title != in_title
+
+
+def test_every_prompt_line_survives_the_smallest_terminal():
+    """The app's minimum is 65x10, where the body holds six rows: the arrow line
+    and the outcome must both be painted, not scrolled off."""
+    for source, target, back in (
+        ("feature", "main", "feature"),
+        ("origin/main", "topic", "topic"),
+        (
+            "origin/feature/user-authentication",
+            "release/2.2-candidate",
+            "release/2.2-candidate",
+        ),
+    ):
+        body = AlertDialogBody(shell=Mock(), on_result=lambda ok: None)
+        body.resize((65, 10))
+        body.prepare(MergeWorkflow._merge_prompt(source, target, back), lambda ok: None)
+        body._rebuild_frame()
+
+        painted = "".join(seg.text for row in body._content_rows for seg in row)
+        assert body._body_lines <= body._max_body_rows()
+        assert f"{source}" in painted
+        assert f"You end on {back}." in painted
+        assert "A push prompt follows." in painted
