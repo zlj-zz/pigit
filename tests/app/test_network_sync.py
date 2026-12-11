@@ -91,7 +91,11 @@ def test_done_success_refreshes_and_clears_busy(app):
         app._network_git.run("pull")
         app._schedule_reload_header = MagicMock()
         app._refresh_git_vms = MagicMock()
-        captured["done"](NetworkGitOutcome(ok=True))
+        captured["done"](
+            NetworkGitOutcome(
+                ok=True, detail="Fast-forward\n 1 file changed, 1 insertion(+)"
+            )
+        )
 
     hide.assert_called_once()
     assert app._network_sync_busy is False
@@ -426,3 +430,102 @@ def test_pull_no_upstream_toasts_without_spinner(app):
     app._network_sync_task.start.assert_not_called()
     assert "No upstream" in toast.call_args.args[0]
     assert toast.call_args.kwargs.get("kind") is FeedbackKind.WARNING
+
+
+# ---- what the toast reports ----
+
+
+def test_a_pull_with_new_files_says_how_many_changed(app):
+    captured = {}
+
+    def fake_start(work, done):
+        captured["done"] = done
+
+    app._network_sync_task.start.side_effect = fake_start
+    with (
+        patch("pigit.app_network_git.dismiss_sheet"),
+        patch("pigit.app_network_git.show_spinner"),
+        patch("pigit.app_network_git.hide_spinner"),
+        patch("pigit.app_network_git.show_toast") as toast,
+    ):
+        app._refresh_git_vms = MagicMock()
+        app._schedule_reload_header = MagicMock()
+        app._network_git.run("pull")
+        captured["done"](
+            NetworkGitOutcome(
+                ok=True,
+                detail=(
+                    "Updating a1b2c3d..e4f5a6b\nFast-forward\n"
+                    " a.py | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)"
+                ),
+            )
+        )
+
+    assert (
+        toast.call_args[0][0] == "Pulled: 1 file changed, 1 insertion(+), 1 deletion(-)"
+    )
+
+
+def test_a_pull_with_nothing_on_the_remote_says_so(app):
+    captured = {}
+
+    def fake_start(work, done):
+        captured["done"] = done
+
+    app._network_sync_task.start.side_effect = fake_start
+    with (
+        patch("pigit.app_network_git.dismiss_sheet"),
+        patch("pigit.app_network_git.show_spinner"),
+        patch("pigit.app_network_git.hide_spinner"),
+        patch("pigit.app_network_git.show_toast") as toast,
+    ):
+        app._refresh_git_vms = MagicMock()
+        app._schedule_reload_header = MagicMock()
+        app._network_git.run("pull")
+        captured["done"](NetworkGitOutcome(ok=True, detail="Already up to date."))
+
+    assert toast.call_args[0][0] == "Pull: already up to date"
+    # A pull that found nothing keeps the default toast chrome: no colour.
+    assert toast.call_args.kwargs.get("kind") is None
+
+
+def test_the_worker_keeps_gits_output(app):
+    """The summary is built from the command's own output, so the worker has to
+    carry it out of the thread."""
+    captured = {}
+
+    def fake_start(work, done):
+        captured["work"] = work
+
+    app._network_sync_task.start.side_effect = fake_start
+    app._git.pull.return_value = "Already up to date."
+    app._git.has_upstream.return_value = True
+    with (
+        patch("pigit.app_network_git.dismiss_sheet"),
+        patch("pigit.app_network_git.show_spinner"),
+    ):
+        app._network_git.run("pull")
+
+    assert captured["work"]().detail == "Already up to date."
+
+
+def test_a_push_with_nothing_to_send_is_neutral_too(app):
+    captured = {}
+
+    def fake_start(work, done):
+        captured["done"] = done
+
+    app._network_sync_task.start.side_effect = fake_start
+    with (
+        patch("pigit.app_network_git.dismiss_sheet"),
+        patch("pigit.app_network_git.show_spinner"),
+        patch("pigit.app_network_git.hide_spinner"),
+        patch("pigit.app_network_git.show_toast") as toast,
+    ):
+        app._refresh_git_vms = MagicMock()
+        app._schedule_reload_header = MagicMock()
+        app._network_git.run("push")
+        captured["done"](NetworkGitOutcome(ok=True, detail="Everything up-to-date"))
+
+    assert toast.call_args[0][0] == "Push: nothing to push"
+    assert toast.call_args.kwargs.get("kind") is None

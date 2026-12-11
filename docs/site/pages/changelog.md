@@ -11,6 +11,8 @@ Release notes for **2.0.0 and later**. Older versions are in the repository
 
 ### Improvements
 
+- **A pull says whether the remote had anything for you.** `git pull` was run for its exit code: the app reported "Git pull completed" whatever happened, so `F` on an up-to-date branch looked exactly like `F` that brought twenty commits in, and the panels refreshed with no way to tell which. `GitApi.pull()` now returns git's own output, and the toast summarises it: `Already up to date` when there was nothing, the diffstat (`Pulled: 2 files changed, …`) when something came in. The two are coloured differently on purpose: a pull that found nothing changed nothing, so its toast carries no semantic colour at all. Push gets the same treatment, because it was opaque in the same way: `Push: nothing to push` or the ref update it sent.
+
 - **An unconsumed bubbled event logs at DEBUG instead of warning.** `bubble_event` warned for every event that reached the top of the parent chain unconsumed, but most of them are broadcasts rather than commands: `selection_changed` is published so header, footer and preview subscribers can update their own state and return `None`, so "nobody consumed it" is the normal case. It was the dominant line in the runtime log and every record was written and flushed to the rotating file on each keystroke; it is diagnostic detail now, and the default INFO configuration never writes it.
 
 ### Performance

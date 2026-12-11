@@ -32,10 +32,15 @@ class _MergeOps(_OpsBase):
         super().__init__(api)
         self._core = core
 
-    def pull(self, path: str | None = None) -> None:
-        """Pull from the upstream remote. Raises GitError on failure."""
+    def pull(self, path: str | None = None) -> str:
+        """Pull from the upstream remote. Raises GitError on failure.
+
+        Returns:
+            git's own stdout, which is the only place it says whether anything
+            came in (``Already up to date.``) or what it changed (a diffstat).
+        """
         path = path or self.path
-        code, err, _out = self.executor.exec(
+        code, err, out = self.executor.exec(
             "git pull",
             cwd=path,
             flags=WAITING | REPLY | DECODE,
@@ -46,11 +51,17 @@ class _MergeOps(_OpsBase):
             if "conflict" in msg.lower():
                 raise GitError(f"Merge conflict: {msg}")
             raise GitError(msg)
+        return (cast(str, out) or "").strip()
 
-    def push(self, path: str | None = None) -> None:
-        """Push the current branch to its upstream. Raises GitError on failure."""
+    def push(self, path: str | None = None) -> str:
+        """Push the current branch to its upstream. Raises GitError on failure.
+
+        Returns:
+            git's own stdout: either ``Everything up-to-date`` or the ref update
+            line, which is what says whether the remote moved.
+        """
         path = path or self.path
-        code, err, _out = self.executor.exec(
+        code, err, out = self.executor.exec(
             "git push",
             cwd=path,
             flags=WAITING | REPLY | DECODE,
@@ -58,17 +69,22 @@ class _MergeOps(_OpsBase):
         )
         if code != 0:
             raise GitError(err or "Push failed")
+        return (cast(str, out) or "").strip()
 
     def push_set_upstream(
         self,
         remote: str,
         branch: str,
         path: str | None = None,
-    ) -> None:
-        """Push ``branch`` and set ``remote/branch`` as its upstream."""
+    ) -> str:
+        """Push ``branch`` and set ``remote/branch`` as its upstream.
+
+        Returns:
+            git's own stdout, as :meth:`push` does.
+        """
         path = path or self.path
         cmd = f"git push -u {shlex.quote(remote)} {shlex.quote(branch)}"
-        code, err, _out = self.executor.exec(
+        code, err, out = self.executor.exec(
             cmd,
             cwd=path,
             flags=WAITING | REPLY | DECODE,
@@ -76,6 +92,7 @@ class _MergeOps(_OpsBase):
         )
         if code != 0:
             raise GitError(err or "Push failed")
+        return (cast(str, out) or "").strip()
 
     def merge(self, source: str, path: str | None = None) -> None:
         """Merge ``source`` into the current branch. Raises GitError on failure.
