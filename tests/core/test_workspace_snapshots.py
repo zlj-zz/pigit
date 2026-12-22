@@ -253,7 +253,9 @@ def test_probe_marks_plain_directory_as_not_repo(tmp_path):
     plan.mkdir()
     (plan / "todo.md").write_text("x")
 
-    (state,) = WorkspaceSnapshots(_config(("notes", str(plan))), LocalExecutor()).probe()
+    (state,) = WorkspaceSnapshots(
+        _config(("notes", str(plan))), LocalExecutor()
+    ).probe()
 
     assert state.state == "not_repo"
     assert state.error
@@ -294,7 +296,9 @@ def test_first_usable_repo_prefers_default(tmp_path):
     workspace = _config(("api", str(first)), ("web", str(second)))
     workspace.default = "web"
 
-    assert first_usable_repo(workspace, _confirms(str(first), str(second))) == str(second)
+    assert first_usable_repo(workspace, _confirms(str(first), str(second))) == str(
+        second
+    )
 
 
 def test_first_usable_repo_skips_a_default_that_is_gone(tmp_path):

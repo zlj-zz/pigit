@@ -331,8 +331,7 @@ class PigitApplication(Application):
         if self._workspace is None:
             return {}
         return {
-            repo.name: {"path": repo.path, "meta": {}}
-            for repo in self._workspace.repos
+            repo.name: {"path": repo.path, "meta": {}} for repo in self._workspace.repos
         }
 
     def build_root(self) -> Component:
@@ -1288,7 +1287,9 @@ class PigitApplication(Application):
         )
 
         if self._workspace is not None:
-            self._open_workspace_switcher(RepoSwitcherSheet, build_repo_switcher_entries)
+            self._open_workspace_switcher(
+                RepoSwitcherSheet, build_repo_switcher_entries
+            )
             return
 
         # Open instantly with the stored branch list, then refresh the meta in
@@ -1371,7 +1372,9 @@ class PigitApplication(Application):
                 return  # repo switched under the refresh
             if sheet is None or not sheet.open:
                 return  # switcher closed or replaced before the refresh landed
-            panel.set_entries(build_entries(repos, current_path=self._repo_path, cwd=""))
+            panel.set_entries(
+                build_entries(repos, current_path=self._repo_path, cwd="")
+            )
 
         run_async(refresh_worker, apply_refresh)
 

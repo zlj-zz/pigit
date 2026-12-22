@@ -26,9 +26,7 @@ _NO_DIFF = "Can't get diff."
 #: A column with no change, and the column separator of a porcelain record.
 _UNCHANGED = " "
 #: Conflict pairs git reports both ways round.
-CONFLICT_CODES = frozenset(
-    ("DD", "AU", "UD", "UA", "DU", "AA", "UU")
-)
+CONFLICT_CODES = frozenset(("DD", "AU", "UD", "UA", "DU", "AA", "UU"))
 #: Detached HEAD as the branch header spells it.
 _DETACHED = "HEAD (no branch)"
 #: Prefix of the branch header for a repository without a first commit.
@@ -158,7 +156,10 @@ class WorkspaceSnapshots:
             )
         if not os.path.isdir(repo.path):
             return WorkspaceRepoState(
-                name=repo.name, path=repo.path, state="not_a_dir", error="not a directory"
+                name=repo.name,
+                path=repo.path,
+                state="not_a_dir",
+                error="not a directory",
             )
         return WorkspaceRepoState(name=repo.name, path=repo.path)
 
@@ -231,7 +232,7 @@ def parse_porcelain_status(text: str) -> ParsedStatus:
     index = 0
     if records and records[0].startswith(_BRANCH_HEADER):
         branch, upstream, ahead, behind = _parse_branch_line(
-            records[0][len(_BRANCH_HEADER):]
+            records[0][len(_BRANCH_HEADER) :]
         )
         index = 1
 
@@ -294,7 +295,7 @@ def _parse_branch_line(text: str) -> tuple[str, str, int | None, int | None]:
     if local == _DETACHED:
         local = "detached"
     elif local.startswith(_UNBORN_PREFIX):
-        local = local[len(_UNBORN_PREFIX):].strip()
+        local = local[len(_UNBORN_PREFIX) :].strip()
 
     ahead = behind = None
     for part in tracking.split(","):
@@ -331,9 +332,7 @@ def printable(text: str) -> str:
     return "".join(char if char.isprintable() else "?" for char in text)
 
 
-def load_diff(
-    git_api, repo_path: str, rel: str, xy: str
-) -> tuple[list[str], DiffType]:
+def load_diff(git_api, repo_path: str, rel: str, xy: str) -> tuple[list[str], DiffType]:
     """One file's diff in any repository, from its porcelain status.
 
     Mirrors the derivation ``StatusViewModel`` does privately: a file whose

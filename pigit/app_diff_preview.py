@@ -161,7 +161,8 @@ class PreviewPanel(Component):
         self._load_task = run_async(
             lambda: self._load_lines(request),
             guard_or_identity(
-                self._guard_for(request), lambda loaded: self._on_loaded(request, loaded)
+                self._guard_for(request),
+                lambda loaded: self._on_loaded(request, loaded),
             ),
             label="Diff preview",
         )
@@ -196,7 +197,8 @@ class PreviewPanel(Component):
         self._load_task = run_async(
             lambda: self._load_lines(request),
             guard_or_identity(
-                self._guard_for(request), lambda loaded: self._on_loaded(request, loaded)
+                self._guard_for(request),
+                lambda loaded: self._on_loaded(request, loaded),
             ),
             label="Diff preview",
         )

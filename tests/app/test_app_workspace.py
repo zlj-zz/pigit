@@ -106,12 +106,17 @@ def _unusable_app(states) -> PigitApplication:
 def test_run_lists_each_member_with_its_reason():
     from pigit.workspace import WorkspaceRepoState
 
-    app = _unusable_app([
-        WorkspaceRepoState(
-            name="api", path="/repo/api", state="not_repo", error="not a git repository"
-        ),
-        WorkspaceRepoState(name="gone", path="/repo/gone", state="missing"),
-    ])
+    app = _unusable_app(
+        [
+            WorkspaceRepoState(
+                name="api",
+                path="/repo/api",
+                state="not_repo",
+                error="not a git repository",
+            ),
+            WorkspaceRepoState(name="gone", path="/repo/gone", state="missing"),
+        ]
+    )
 
     with patch("pigit.app.Console") as console:
         app.run()
@@ -168,9 +173,7 @@ def test_switcher_rows_carry_no_meta_before_probing():
     workspace = _workspace(api="/repo/api")
     app = _app(workspace, _git_api({"/repo/api": "/repo/api"}))
 
-    assert app._workspace_switcher_repos == {
-        "api": {"path": "/repo/api", "meta": {}}
-    }
+    assert app._workspace_switcher_repos == {"api": {"path": "/repo/api", "meta": {}}}
 
 
 def _open_switcher(app: PigitApplication) -> tuple[dict, MagicMock, MagicMock]:

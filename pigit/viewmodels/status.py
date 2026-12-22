@@ -155,7 +155,6 @@ class StatusViewModel(ViewModelBase["File"], IStatusViewModel):
         except Exception as e:
             return ActionResult(success=False, message=str(e))
 
-
     def needs_stage(self, idx: int) -> bool:
         """Return True when staging *idx* would run ``git add`` (not unstage)."""
         f = self.item_at(idx)
