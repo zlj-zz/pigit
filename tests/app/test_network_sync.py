@@ -91,7 +91,11 @@ def test_done_success_refreshes_and_clears_busy(app):
         app._network_git.run("pull")
         app._schedule_reload_header = MagicMock()
         app._refresh_git_vms = MagicMock()
-        captured["done"](NetworkGitOutcome(ok=True))
+        captured["done"](
+            NetworkGitOutcome(
+                ok=True, detail="Fast-forward\n 1 file changed, 1 insertion(+)"
+            )
+        )
 
     hide.assert_called_once()
     assert app._network_sync_busy is False
@@ -200,7 +204,7 @@ def test_merge_push_chains_checkout_on_success(app):
 
     app._network_sync_task.start.side_effect = fake_start
 
-    def fake_alert(message, on_result, kind=None):
+    def fake_alert(message, on_result, kind=None, title=None):
         on_result(True)
         return True
 
@@ -232,7 +236,7 @@ def test_a_skipped_push_still_finishes_the_merge_sequence(app):
     and waits on it, so the refusal has to come back as "the attempt is over" --
     otherwise the flow never checks out back and never clears its state."""
     app._network_sync_busy = True
-    app._alert_dialog.alert = lambda message, on_result, kind=None: (
+    app._alert_dialog.alert = lambda message, on_result, kind=None, title=None: (
         on_result(True),
         True,
     )[1]
@@ -258,7 +262,7 @@ def test_a_confirm_that_never_shows_does_not_hang_the_sequence(app):
     """``alert`` returns False without registering the answer when another
     modal is already open. Waiting for an answer that cannot come would leave
     the merge sequence hanging with its state never cleared."""
-    app._alert_dialog.alert = lambda message, on_result, kind=None: False
+    app._alert_dialog.alert = lambda message, on_result, kind=None, title=None: False
     app._merge_state_store.clear = MagicMock(wraps=app._merge_state_store.clear)
     with (
         patch("pigit.app_merge_workflow.show_toast") as toast,
@@ -299,7 +303,7 @@ def test_merge_push_still_checkouts_back_on_push_failure(app):
 
     app._network_sync_task.start.side_effect = fake_start
 
-    def fake_alert(message, on_result, kind=None):
+    def fake_alert(message, on_result, kind=None, title=None):
         on_result(True)
         return True
 
@@ -344,7 +348,7 @@ def test_push_no_upstream_alert_confirm_runs_set_upstream(app):
     app._git.default_push_remote.return_value = "origin"
     app._git.push_set_upstream.side_effect = None
 
-    def fake_alert(message, on_result, kind=None):
+    def fake_alert(message, on_result, kind=None, title=None):
         assert "feature/fxk_api_count" in message
         assert "git push --set-upstream origin feature/fxk_api_count" in message
         assert kind is FeedbackKind.WARNING
@@ -374,7 +378,7 @@ def test_push_no_upstream_alert_cancel_skips_worker(app):
     app._git.default_push_remote.return_value = "origin"
     completed = []
 
-    def fake_alert(message, on_result, kind=None):
+    def fake_alert(message, on_result, kind=None, title=None):
         on_result(False)
         return True
 
@@ -426,3 +430,102 @@ def test_pull_no_upstream_toasts_without_spinner(app):
     app._network_sync_task.start.assert_not_called()
     assert "No upstream" in toast.call_args.args[0]
     assert toast.call_args.kwargs.get("kind") is FeedbackKind.WARNING
+
+
+# ---- what the toast reports ----
+
+
+def test_a_pull_with_new_files_says_how_many_changed(app):
+    captured = {}
+
+    def fake_start(work, done):
+        captured["done"] = done
+
+    app._network_sync_task.start.side_effect = fake_start
+    with (
+        patch("pigit.app_network_git.dismiss_sheet"),
+        patch("pigit.app_network_git.show_spinner"),
+        patch("pigit.app_network_git.hide_spinner"),
+        patch("pigit.app_network_git.show_toast") as toast,
+    ):
+        app._refresh_git_vms = MagicMock()
+        app._schedule_reload_header = MagicMock()
+        app._network_git.run("pull")
+        captured["done"](
+            NetworkGitOutcome(
+                ok=True,
+                detail=(
+                    "Updating a1b2c3d..e4f5a6b\nFast-forward\n"
+                    " a.py | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)"
+                ),
+            )
+        )
+
+    assert (
+        toast.call_args[0][0] == "Pulled: 1 file changed, 1 insertion(+), 1 deletion(-)"
+    )
+
+
+def test_a_pull_with_nothing_on_the_remote_says_so(app):
+    captured = {}
+
+    def fake_start(work, done):
+        captured["done"] = done
+
+    app._network_sync_task.start.side_effect = fake_start
+    with (
+        patch("pigit.app_network_git.dismiss_sheet"),
+        patch("pigit.app_network_git.show_spinner"),
+        patch("pigit.app_network_git.hide_spinner"),
+        patch("pigit.app_network_git.show_toast") as toast,
+    ):
+        app._refresh_git_vms = MagicMock()
+        app._schedule_reload_header = MagicMock()
+        app._network_git.run("pull")
+        captured["done"](NetworkGitOutcome(ok=True, detail="Already up to date."))
+
+    assert toast.call_args[0][0] == "Pull: already up to date"
+    # A pull that found nothing keeps the default toast chrome: no colour.
+    assert toast.call_args.kwargs.get("kind") is None
+
+
+def test_the_worker_keeps_gits_output(app):
+    """The summary is built from the command's own output, so the worker has to
+    carry it out of the thread."""
+    captured = {}
+
+    def fake_start(work, done):
+        captured["work"] = work
+
+    app._network_sync_task.start.side_effect = fake_start
+    app._git.pull.return_value = "Already up to date."
+    app._git.has_upstream.return_value = True
+    with (
+        patch("pigit.app_network_git.dismiss_sheet"),
+        patch("pigit.app_network_git.show_spinner"),
+    ):
+        app._network_git.run("pull")
+
+    assert captured["work"]().detail == "Already up to date."
+
+
+def test_a_push_with_nothing_to_send_is_neutral_too(app):
+    captured = {}
+
+    def fake_start(work, done):
+        captured["done"] = done
+
+    app._network_sync_task.start.side_effect = fake_start
+    with (
+        patch("pigit.app_network_git.dismiss_sheet"),
+        patch("pigit.app_network_git.show_spinner"),
+        patch("pigit.app_network_git.hide_spinner"),
+        patch("pigit.app_network_git.show_toast") as toast,
+    ):
+        app._refresh_git_vms = MagicMock()
+        app._schedule_reload_header = MagicMock()
+        app._network_git.run("push")
+        captured["done"](NetworkGitOutcome(ok=True, detail="Everything up-to-date"))
+
+    assert toast.call_args[0][0] == "Push: nothing to push"
+    assert toast.call_args.kwargs.get("kind") is None

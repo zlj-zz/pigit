@@ -106,12 +106,17 @@ def _unusable_app(states) -> PigitApplication:
 def test_run_lists_each_member_with_its_reason():
     from pigit.workspace import WorkspaceRepoState
 
-    app = _unusable_app([
-        WorkspaceRepoState(
-            name="api", path="/repo/api", state="not_repo", error="not a git repository"
-        ),
-        WorkspaceRepoState(name="gone", path="/repo/gone", state="missing"),
-    ])
+    app = _unusable_app(
+        [
+            WorkspaceRepoState(
+                name="api",
+                path="/repo/api",
+                state="not_repo",
+                error="not a git repository",
+            ),
+            WorkspaceRepoState(name="gone", path="/repo/gone", state="missing"),
+        ]
+    )
 
     with patch("pigit.app.Console") as console:
         app.run()
@@ -168,9 +173,7 @@ def test_switcher_rows_carry_no_meta_before_probing():
     workspace = _workspace(api="/repo/api")
     app = _app(workspace, _git_api({"/repo/api": "/repo/api"}))
 
-    assert app._workspace_switcher_repos == {
-        "api": {"path": "/repo/api", "meta": {}}
-    }
+    assert app._workspace_switcher_repos == {"api": {"path": "/repo/api", "meta": {}}}
 
 
 def _open_switcher(app: PigitApplication) -> tuple[dict, MagicMock, MagicMock]:
@@ -321,6 +324,21 @@ def test_goto_workspace_routes_to_the_overview(tmp_path):
     app.goto_workspace()
 
     assert app._tab_view.visible is app._workspace_panel
+
+
+@needs_git
+def test_ctrl_p_toggles_the_diff_preview_on_the_overview(tmp_path, monkeypatch):
+    monkeypatch.setattr("pigit.app.terminal_size", lambda: (140, 24))
+    app = _mounted(tmp_path, _workspace(api=str(tmp_path / "api")))
+    app._is_large_screen = True
+    app._tab_view.route_to("workspace")
+    app._apply_body_widths(140)
+    assert "preview" in [child.id for child in app._split_pane.children]
+
+    app._root._handle_event("ctrl p")
+
+    assert app._diff_preview_wanted is False
+    assert "preview" not in [child.id for child in app._split_pane.children]
 
 
 @needs_git

@@ -233,7 +233,7 @@ def test_merge_worker_never_raises():
     git.checkout_branch.side_effect = RuntimeError("boom")
     workflow, _ = _merge_workflow(git, busy=False)
 
-    outcome = workflow._merge_worker("feat", "main")  # must not raise
+    outcome = workflow._merge_worker("feat", "main", "feat")  # must not raise
 
     assert outcome.ok is False
     assert outcome.step == "checkout"

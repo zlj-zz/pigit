@@ -348,13 +348,22 @@ class BranchPanel(OptionList):
         self._show_new_branch_sheet()
 
     @bind_action(
-        "merge",
+        "merge_from",
         "m",
+        desc="Merge selected branch into current (requires clean worktree; may conflict)",
+        tip="Merge in",
+    )
+    def merge_from(self) -> None:
+        self._trigger_merge(into_current=True)
+
+    @bind_action(
+        "merge",
+        "M",
         desc="Merge current branch into selected (requires clean worktree; may conflict)",
-        tip="Merge",
+        tip="Merge out",
     )
     def merge(self) -> None:
-        self._trigger_merge()
+        self._trigger_merge(into_current=False)
 
     @bind_action("create_pull_request", "O", desc="Create pull request page in browser")
     def create_pull_request(self) -> None:
@@ -587,34 +596,64 @@ class BranchPanel(OptionList):
 
         self._alert_dialog.alert(text, on_result, kind=FeedbackKind.ERROR)
 
-    def _trigger_merge(self) -> None:
-        """Validate constraints and emit merge request via callback."""
+    def _trigger_merge(self, *, into_current: bool) -> None:
+        """Validate constraints and emit the merge request in either direction.
+
+        Args:
+            into_current: True to bring the selected branch into the current
+                one, False to move the current branch into the selected one.
+        """
         if not self.branches:
             return
         branch = self.branches[self.curr_no]
-        if branch.is_remote:
+        current = self._vm.current_branch()
+        if not current:
+            # Detached HEAD: there is no branch to merge into, and an empty
+            # target would fail the checkout *after* the direction checks, which
+            # is the one place a merge could move HEAD to the wrong branch.
             show_toast(
-                "Cannot merge into remote branch",
-                duration=2.0,
+                "Detached HEAD — check out a branch first",
+                duration=2.5,
                 kind=FeedbackKind.WARNING,
             )
             return
-        if branch.is_head:
-            show_toast(
-                "Already on this branch", duration=1.5, kind=FeedbackKind.WARNING
-            )
-            return
+        if into_current:
+            # A remote ref is a legal source here -- merging ``origin/main``
+            # into a local branch is the whole point -- but not a legal target.
+            if branch.name == current:
+                show_toast(
+                    "Already on this branch", duration=1.5, kind=FeedbackKind.WARNING
+                )
+                return
+        else:
+            if branch.is_remote:
+                show_toast(
+                    "Cannot merge into remote branch",
+                    duration=2.0,
+                    kind=FeedbackKind.WARNING,
+                )
+                return
+            if branch.is_head:
+                show_toast(
+                    "Already on this branch", duration=1.5, kind=FeedbackKind.WARNING
+                )
+                return
         ok, msg = self._vm.can_merge()
         if not ok:
             show_toast(msg, duration=2.0, kind=FeedbackKind.WARNING)
             return
-        source = self._vm.current_branch()
-        target = branch.name
+        source, target = (
+            (branch.name, current) if into_current else (current, branch.name)
+        )
+        # ``back`` is the branch the user stands on and where the workflow
+        # returns: merging out checks the current branch out again, merging in
+        # never leaves it.
         self.emit(
             EventType("action_requested"),
             cmd="merge",
             source=source,
             target=target,
+            back=current,
         )
 
     def _trigger_rebase(self) -> None:

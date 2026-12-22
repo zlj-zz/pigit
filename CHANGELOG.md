@@ -1,5 +1,23 @@
 # Changelog of pigit
 
+## 2.14.2 (2026-12-22)
+
+### Features
+
+- **`m` and `M` merge in either direction.** `m` used to be the only merge key, and it ran `git checkout` on the branch under the cursor, pulled it and merged the current branch into it -- a merge *out*, which then checked the old branch back out so the value of the key was easy to misread. It now takes the other direction as well: `m` merges the selected branch into the current one and stays there, `M` keeps the old behaviour, and both end on the branch the user was standing on. A remote ref is a legal source for `m` -- merging `origin/main` in is what the key is for -- but never a target. The command palette's `merge <branch>` follows the same rule instead of switching to the merged branch afterwards, and now runs the same guards as the key: a detached HEAD, the branch already checked out, or a dirty worktree each stop with a message instead of a failing checkout. The action id stays `branch.merge` (now on `M`) and the new direction is `branch.merge_from`, so a config that remapped `branch.merge` away from `m` and reused `m` for another action now has two actions on one key -- pigit reports that at startup rather than picking one. Both confirmations now say what they will do instead of asking a question that reads the same in either direction: the frame title names the direction (`⇄ Merge in` / `⇄ Merge out`, `↑ Push`), the body spells out `source → target`, the branch the sequence ends on, and what it runs, and the borders use the warning colour the sequencer confirms already had. The prompts say only what the sequence always does: the pull is skipped for a branch with no upstream.
+
+### Improvements
+
+- **A pull says whether the remote had anything for you.** `git pull` was run for its exit code: the app reported "Git pull completed" whatever happened, so `F` on an up-to-date branch looked exactly like `F` that brought twenty commits in, and the panels refreshed with no way to tell which. `GitApi.pull()` now returns git's own output, and the toast summarises it: `Already up to date` when there was nothing, the diffstat (`Pulled: 2 files changed, …`) when something came in. The two are coloured differently on purpose: a pull that found nothing changed nothing, so its toast carries no semantic colour at all. Push gets the same treatment, because it was opaque in the same way: `Push: nothing to push` or the ref update it sent.
+
+### Bug Fixes
+
+- **The overview lists every changed file instead of the first six.** A repository showed at most six file rows plus a `N more` line, and one past fifty changes started folded, so the files below that line existed nowhere in the list: the cursor could not land on them and `Ctrl+P` could not preview them. Every entry now gets a row and the list scrolls instead — `z` still folds a section by hand, which is now the only thing that hides a file. The parse-time cap of 200 paths per repository goes with it, since it was the second place the tail disappeared. Folding is now the only thing that hides a file, and it takes two keys: `z` folds the section under the cursor, the new `Z` folds or unfolds all of them, and a file row indents so its status letter starts in the repository's name column instead of under the fold arrow. `Y` copies the row's page: the repository path on a repo row, the file's absolute path on a file row -- absolute rather than the Status panel's relative path, because this page spans checkouts and a bare path would not say which one. `Ctrl+P` now shows that preview on this page too: it was documented for the overview and the preview pane could already render a workspace row, but the panel had no binding, so the key fell through to nothing.
+
+### Removed
+
+- **`pigit -i` / `--information` and the `[info]` config section are gone.** The flag printed the repository's path, remote, branch and log head, which the TUI's header and Welcome sheet already show, and the command cost a `get_repo_desc` path in `GitApi` plus an `[info] repo_include` key that nothing else read. A config that still carries `[info]` now gets a warning naming the removed flag instead of being ignored in silence.
+
 ## 2.14.1 (2026-12-09)
 
 ### Improvements

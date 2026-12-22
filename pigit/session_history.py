@@ -235,7 +235,6 @@ class SessionHistory:
             _logger.debug("Evicted history record: %s", evicted.description)
 
 
-
 # ------------------------------------------------------------------
 # Reverse dispatchers
 # ------------------------------------------------------------------

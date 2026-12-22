@@ -160,7 +160,9 @@ def load_workspace(path: str) -> WorkspaceResolution:
     if not isinstance(entries, list) or not entries:
         return WorkspaceResolution(
             None,
-            [f"{path}: [workspace].repos is missing or empty; list the repos to include."],
+            [
+                f"{path}: [workspace].repos is missing or empty; list the repos to include."
+            ],
         )
 
     root = str(Path(path).resolve().parent)
@@ -215,9 +217,7 @@ def resolve_workspace(
     return load_workspace(found)
 
 
-def _build_repos(
-    entries: list, root: str, warnings: list[str]
-) -> list[WorkspaceRepo]:
+def _build_repos(entries: list, root: str, warnings: list[str]) -> list[WorkspaceRepo]:
     """Turn raw ``[workspace].repos`` entries into unique members.
 
     Paths are resolved (so ``api`` and ``./api`` are one repo), and names fall
@@ -345,7 +345,9 @@ def _coerce_refresh_sec(raw: object, warnings: list[str]) -> int:
     if raw is None:
         return DEFAULT_REFRESH_SEC
     if isinstance(raw, bool):  # bool is an int subclass; ``true`` is not 1 second
-        warnings.append("[workspace].refresh_sec: expected seconds, not a boolean; ignored.")
+        warnings.append(
+            "[workspace].refresh_sec: expected seconds, not a boolean; ignored."
+        )
         return DEFAULT_REFRESH_SEC
     try:
         value = int(raw)

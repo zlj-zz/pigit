@@ -69,9 +69,7 @@ def test_single_repo_mode_is_unchanged():
     before_hook(ctx)
 
     ctx.git_api.confirm_repo.assert_called_once_with()
-    ctx.managed_repos.add_repos.assert_called_once_with(
-        ["/cwd/repo"], confirm=False
-    )
+    ctx.managed_repos.add_repos.assert_called_once_with(["/cwd/repo"], confirm=False)
 
 
 def test_failure_is_logged_not_raised():

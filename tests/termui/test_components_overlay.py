@@ -7,11 +7,12 @@ Date: 2026-04-18
 """
 
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from pigit.termui.component import Component
 from pigit.termui import ToastPosition
 from pigit.termui.widgets import (
+    AlertDialog,
     AlertDialogBody,
     HelpEntry,
     HelpPanel,
@@ -1144,3 +1145,69 @@ class TestAlertDialogBody:
         for row in body._content_rows:
             used = sum(max(0, wcswidth(seg.text)) for seg in row)
             assert used <= cw
+
+
+class TestAlertDialogTitle:
+    def test_a_blank_line_in_the_message_stays_a_blank_line(self):
+        body = AlertDialogBody(shell=MagicMock(), message="m", on_result=lambda x: None)
+        body.resize((60, 12))
+
+        body.prepare("first\n\nsecond", lambda x: None)
+        body._rebuild_frame()
+
+        plain = [
+            "".join(seg.text for seg in row).rstrip() for row in body._content_rows
+        ]
+        assert "first" in plain
+        assert "" in plain[plain.index("first") + 1 : plain.index("second")]
+
+    def test_a_title_cannot_break_or_erase_the_border(self):
+        body = AlertDialogBody(shell=MagicMock(), message="m", on_result=lambda x: None)
+        body.resize((40, 12))
+
+        # Only the first line is painted; a blank or missing title falls back
+        # to the default rather than erasing the rule it sits in.
+        for title, expected in (
+            ("A\nB", "A"),
+            ("   ", "Confirm"),
+            ("", "Confirm"),
+            (None, "Confirm"),
+        ):
+            body.prepare("m", lambda x: None, title=title)
+            body._rebuild_frame()
+            assert body._frame.title == expected
+
+    def test_the_shell_hands_the_title_to_its_body(self):
+        dialog = AlertDialog(on_result=lambda ok: None)
+        with (
+            patch.object(dialog, "begin_session"),
+            patch.object(dialog, "relayout_content"),
+            patch.object(dialog, "show"),
+        ):
+            assert dialog.alert("m", lambda ok: None, title="⇄ Merge in") is True
+
+        assert dialog._pane._title == "⇄ Merge in"
+
+    def test_the_default_title_is_unchanged(self):
+        body = AlertDialogBody(shell=MagicMock(), message="m", on_result=lambda x: None)
+        body.prepare("m", lambda x: None)
+        body._rebuild_frame()
+
+        assert body._frame.title == "Confirm"
+
+    def test_prepare_names_the_action_on_the_frame(self):
+        body = AlertDialogBody(shell=MagicMock(), message="m", on_result=lambda x: None)
+
+        body.prepare("m", lambda x: None, title="⇄ Merge in")
+        body._rebuild_frame()
+
+        assert body._frame.title == "⇄ Merge in"
+
+    def test_a_later_prepare_falls_back_to_the_default_title(self):
+        body = AlertDialogBody(shell=MagicMock(), message="m", on_result=lambda x: None)
+        body.prepare("m", lambda x: None, title="Delete branch")
+
+        body.prepare("m", lambda x: None)
+        body._rebuild_frame()
+
+        assert body._frame.title == "Confirm"

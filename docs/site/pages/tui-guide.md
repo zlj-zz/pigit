@@ -105,7 +105,8 @@ Push stash from Status with ++s++ (message prompt).
 | ++enter++ | Show commits (no checkout) |
 | ++c++ | Checkout |
 | ++n++ | New branch |
-| ++m++ | Merge current into selected |
+| ++m++ | Merge selected into current (a remote ref is fine) |
+| ++shift+m++ | Merge current into selected |
 | ++r++ | Interactive rebase onto selected branch |
 | ++shift+r++ | Rename |
 | ++d++ | Delete |

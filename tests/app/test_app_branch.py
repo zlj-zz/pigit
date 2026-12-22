@@ -249,3 +249,123 @@ def test_copy_name_is_bound_to_shift_y():
 
     keys = {b.action: b.keys for b in collect_action_bindings(BranchPanel)}
     assert keys["copy_name"] == ("Y",)
+
+
+# ---- merge direction ----
+
+
+def _merge_request(panel: BranchPanel) -> list[dict]:
+    """Capture the ``action_requested`` events the panel emits."""
+    emitted: list[dict] = []
+    panel.emit = lambda _action, **data: emitted.append(data)  # type: ignore[method-assign]
+    return emitted
+
+
+def test_m_brings_the_selected_branch_into_the_current_one():
+    panel = _panel_with(
+        [Branch("main", "0", "0", True), Branch("feature", "0", "0", False)]
+    )
+    panel.curr_no = 1
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    panel.merge_from()
+
+    assert emitted == [
+        {"cmd": "merge", "source": "feature", "target": "main", "back": "main"}
+    ]
+
+
+def test_m_can_bring_a_remote_branch_in():
+    """A remote ref is legal as a source: merging ``origin/main`` in is the
+    point of the key, while merging *into* a remote ref is not."""
+    panel = _panel_with(
+        [
+            Branch("main", "0", "0", True),
+            Branch("origin/topic", "0", "0", False, is_remote=True),
+        ]
+    )
+    panel.curr_no = 1
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    panel.merge_from()
+
+    assert emitted[0]["source"] == "origin/topic"
+
+
+def test_m_on_the_current_branch_warns_instead_of_merging():
+    panel = _panel_with([Branch("main", "0", "0", True)])
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    with patch("pigit.app_branch.show_toast") as toast:
+        panel.merge_from()
+
+    assert emitted == []
+    assert "Already on this branch" in toast.call_args[0][0]
+
+
+def test_shift_m_moves_the_current_branch_into_the_selected_one():
+    panel = _panel_with(
+        [Branch("main", "0", "0", True), Branch("feature", "0", "0", False)]
+    )
+    panel.curr_no = 1
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    panel.merge()
+
+    assert emitted == [
+        {"cmd": "merge", "source": "main", "target": "feature", "back": "main"}
+    ]
+
+
+def test_shift_m_still_refuses_a_remote_target():
+    panel = _panel_with(
+        [
+            Branch("main", "0", "0", True),
+            Branch("origin/topic", "0", "0", False, is_remote=True),
+        ]
+    )
+    panel.curr_no = 1
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    with patch("pigit.app_branch.show_toast"):
+        panel.merge()
+
+    assert emitted == []
+
+
+def test_m_on_a_detached_head_warns_instead_of_merging():
+    """With no current branch the target would be empty, and the failing
+    checkout would be repaired by switching to the branch being merged *from*."""
+    panel = _panel_with([Branch("feature", "0", "0", False)])
+    panel._vm.current_branch.return_value = ""
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    with patch("pigit.app_branch.show_toast") as toast:
+        panel.merge_from()
+
+    assert emitted == []
+    assert "Detached HEAD" in toast.call_args[0][0]
+
+
+def test_shift_m_on_a_detached_head_warns_too():
+    panel = _panel_with([Branch("feature", "0", "0", False)])
+    panel._vm.current_branch.return_value = ""
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    with patch("pigit.app_branch.show_toast") as toast:
+        panel.merge()
+
+    assert emitted == []
+    assert "Detached HEAD" in toast.call_args[0][0]

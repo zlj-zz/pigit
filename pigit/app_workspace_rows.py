@@ -13,22 +13,12 @@ from typing import Literal
 from .app_theme import THEME
 from .workspace import CONFLICT_CODES, WorkspaceRepoState
 
-#: Most file rows one repository may show before the rest is summarised.
-MAX_FILES_PER_REPO = 6
-#: Least file rows shown for a dirty repository, even on a short terminal.
-MIN_FILES_PER_REPO = 1
-#: A repository this dirty starts folded: the overview can only name it, and
-#: opening it is one keypress away.
-BIG_CHANGE_COUNT = 50
 #: Porcelain marker for an untracked entry.
 UNTRACKED = "??"
 #: Porcelain marker for a column with no change.
 UNCHANGED = " "
-#: Identity a summary row reports, so a rebuild cannot mistake it for the repo
-#: row above it.
-SUMMARY_MARK = "\0"
 
-RowKind = Literal["repo", "file", "hidden"]
+RowKind = Literal["repo", "file"]
 
 
 @dataclass(frozen=True)
@@ -43,8 +33,6 @@ class WorkspaceRow:
         xy: Porcelain status of a file row.
         rel: Repository-relative path of a file row.
         label: Right-hand status label of a file row.
-        hidden: File rows the ``hidden`` row stands for.
-        hidden_summary: Distribution text of the ``hidden`` row.
         collapsed: Whether the owning repository is folded.
         focused: Whether the owning repository is the open session.
         summary: Right-hand text of a repo row.
@@ -57,8 +45,6 @@ class WorkspaceRow:
     xy: str = ""
     rel: str = ""
     label: str = ""
-    hidden: int = 0
-    hidden_summary: str = ""
     collapsed: bool = False
     focused: bool = False
     summary: str = ""
@@ -68,13 +54,10 @@ class WorkspaceRow:
 
         Returns:
             ``(repo_name, rel)`` for a file row, ``(repo_name, "")`` for a repo
-            row, and a distinct marker for the summary row so the cursor is not
-            mistaken for the repo row above it.
+            row.
         """
         if self.kind == "repo":
             return self.repo_name, ""
-        if self.kind == "hidden":
-            return self.repo_name, SUMMARY_MARK
         return self.repo_name, self.rel
 
 
@@ -173,68 +156,26 @@ def repo_summary(state: WorkspaceRepoState) -> str:
     return " · ".join(parts) if parts else "changed"
 
 
-def initial_folded(states: list[WorkspaceRepoState]) -> set[str]:
-    """Names of the repositories to start folded.
-
-    Clean repositories carry no file rows to show, and a repository with a
-    huge change set says more as a single line plus an invitation to open it.
-    Decided once per repository: recomputing it on every refresh would fold a
-    section back up while the reader is looking at it. A repository that is
-    merely clean is *not* folded — it has no file rows to hide, and folding it
-    would keep hiding the rows it gains once someone edits it.
-
-    Args:
-        states: Repositories to consider.
-
-    Returns:
-        Names to treat as folded until the reader unfolds them.
-    """
-    return {
-        state.name
-        for state in states
-        if state.state != "ok" or state.changes() > BIG_CHANGE_COUNT
-    }
-
-
-def files_per_repo(visible_rows: int, states: list[WorkspaceRepoState]) -> int:
-    """File rows each dirty repository may show at the current height.
-
-    Args:
-        visible_rows: Rows the panel can paint, chrome excluded.
-        states: Repositories in the workspace.
-
-    Returns:
-        A per-repository cap; ``0`` when nothing is dirty.
-    """
-    dirty = [state for state in states if state.state == "ok" and state.dirty]
-    if not dirty:
-        return 0
-    # Every repo takes a row, and every dirty one may take a summary row too.
-    reserved = len(states) + len(dirty)
-    budget = max(0, visible_rows - reserved)
-    return max(MIN_FILES_PER_REPO, min(budget // len(dirty), MAX_FILES_PER_REPO))
-
-
 def build_workspace_rows(
     states: list[WorkspaceRepoState],
     folded: set[str],
-    visible_rows: int,
     focus_path: str = "",
 ) -> list[WorkspaceRow]:
     """Flatten the snapshots into the rows the panel paints.
 
+    Every changed file gets a row: a row nobody can see cannot be selected or
+    previewed, and the list scrolls instead of hiding the tail. A repository
+    is only short of rows when the reader folds it.
+
     Args:
         states: Repositories in config order — the order is never re-sorted,
             because a row that jumps under the cursor is worse than a scroll.
-        folded: Names the reader (or :func:`initial_folded`) folded.
-        visible_rows: Rows the panel can paint, chrome excluded.
+        folded: Names the reader folded.
         focus_path: Path of the repository the session has open.
 
     Returns:
-        Repo rows in order, each followed by its visible file rows and at most
-        one summary row.
+        Repo rows in order, each followed by every file row of that repo.
     """
-    per_repo = files_per_repo(visible_rows, states)
     rows: list[WorkspaceRow] = []
 
     for index, state in enumerate(states):
@@ -253,8 +194,7 @@ def build_workspace_rows(
         if nothing_to_show or state.name in folded:
             continue
 
-        shown = state.files[:per_repo]
-        for xy, rel in shown:
+        for xy, rel in state.files:
             rows.append(
                 WorkspaceRow(
                     kind="file",
@@ -267,36 +207,4 @@ def build_workspace_rows(
                 )
             )
 
-        hidden = (state.file_count or len(state.files)) - len(shown)
-        if hidden > 0:
-            rows.append(
-                WorkspaceRow(
-                    kind="hidden",
-                    repo_index=index,
-                    repo_name=state.name,
-                    repo_path=state.path,
-                    hidden=hidden,
-                    hidden_summary=_distribution(state.files[len(shown):]),
-                )
-            )
-
     return rows
-
-
-def _distribution(files: list[tuple[str, str]]) -> str:
-    """Summarise the kinds of change in a list of porcelain entries.
-
-    Args:
-        files: ``(XY, path)`` pairs.
-
-    Returns:
-        Text such as ``4 modified · 1 untracked``.
-    """
-    counts: dict[str, int] = {}
-    for xy, _rel in files:
-        label = file_label(xy)
-        if label:
-            counts[label] = counts.get(label, 0) + 1
-    order = ("Conflict", "Staged", "Mixed", "Modified", "Deleted", "Untracked")
-    parts = [f"{counts[name]} {name.lower()}" for name in order if counts.get(name)]
-    return " · ".join(parts)

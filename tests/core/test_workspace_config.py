@@ -188,7 +188,7 @@ def test_load_skips_entry_pointing_at_root(tmp_path):
 
 def test_load_rejects_missing_workspace_section(tmp_path):
     config = tmp_path / WORKSPACE_FILE_NAME
-    config.write_text('[app]\nrepo_observe = false\n')
+    config.write_text("[app]\nrepo_observe = false\n")
 
     resolution = load_workspace(str(config))
 

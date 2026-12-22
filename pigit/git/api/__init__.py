@@ -62,7 +62,7 @@ class GitApi:
         self._bisect_ops = _BisectOps(self, self._core)
         self._merge = _MergeOps(self, self._core)
         self._fileio = _FileioOps(self)
-        self._display = _DisplayOps(self, self._core, self._branch)
+        self._display = _DisplayOps(self)
 
     def bind_path(self, path: str) -> "GitApi":
         """Return a new GitApi instance pinned to the given path."""
@@ -391,6 +391,3 @@ class GitApi:
     # ── _display ──
     def get_summary(self, path=None, plain=True):
         return self._display.get_summary(path, plain)
-
-    def get_repo_desc(self, include_part=None, path=None, color=True):
-        return self._display.get_repo_desc(include_part, path, color)

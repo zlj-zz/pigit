@@ -13,7 +13,6 @@ from ..model import File
 
 # Git config / branch / commit parsing regexes (shared across submodules).
 _RE_CONFIG_NEWLINE = re.compile(r"\r\n|\r|\n")
-_RE_CONFIG_URL = re.compile(r"url\s=\s(.*)")
 _RE_BRANCH_AHEAD = re.compile(r"ahead (\d+)")
 _RE_BRANCH_BEHIND = re.compile(r"behind (\d+)")
 _RE_COMMIT_TAG = re.compile(r"tag: ([^,\\]+)")

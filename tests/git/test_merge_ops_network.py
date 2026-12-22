@@ -111,3 +111,17 @@ def test_hard_reset_head_failure_raises_git_error() -> None:
     git = GitApi(executor=ex, path="/repo")
     with pytest.raises(GitError, match="bad revision"):
         git.hard_reset_head("nope")
+
+
+def test_pull_returns_gits_report_of_what_came_in() -> None:
+    ex = MockExecutor(responses={"git pull": (0, "", "Already up to date.\n")})
+    git = GitApi(executor=ex, path="/repo")
+
+    assert git.pull() == "Already up to date."
+
+
+def test_push_returns_gits_report_too() -> None:
+    ex = MockExecutor(responses={"git push": (0, "", "Everything up-to-date\n")})
+    git = GitApi(executor=ex, path="/repo")
+
+    assert git.push() == "Everything up-to-date"

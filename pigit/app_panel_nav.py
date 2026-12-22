@@ -57,7 +57,9 @@ class PanelNavigator:
             self._get_graph_panel(),
         )
         workspace = (
-            self._get_workspace_panel() if self._get_workspace_panel is not None else None
+            self._get_workspace_panel()
+            if self._get_workspace_panel is not None
+            else None
         )
         return ring if workspace is None else (*ring, workspace)
 
@@ -99,7 +101,9 @@ class PanelNavigator:
             "graph": self._get_graph_panel(),
         }
         workspace = (
-            self._get_workspace_panel() if self._get_workspace_panel is not None else None
+            self._get_workspace_panel()
+            if self._get_workspace_panel is not None
+            else None
         )
         if workspace is not None:
             by_id["workspace"] = workspace
