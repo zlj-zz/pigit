@@ -3,7 +3,7 @@
 Release notes for **2.0.0 and later**. Older versions are in the repository
 [CHANGELOG.md](https://github.com/zlj-zz/pigit/blob/main/CHANGELOG.md).
 
-## 2.14.1 (2026-12-09)
+## 2.14.2 (2026-12-22)
 
 ### Features
 
@@ -12,6 +12,18 @@ Release notes for **2.0.0 and later**. Older versions are in the repository
 ### Improvements
 
 - **A pull says whether the remote had anything for you.** `git pull` was run for its exit code: the app reported "Git pull completed" whatever happened, so `F` on an up-to-date branch looked exactly like `F` that brought twenty commits in, and the panels refreshed with no way to tell which. `GitApi.pull()` now returns git's own output, and the toast summarises it: `Already up to date` when there was nothing, the diffstat (`Pulled: 2 files changed, …`) when something came in. The two are coloured differently on purpose: a pull that found nothing changed nothing, so its toast carries no semantic colour at all. Push gets the same treatment, because it was opaque in the same way: `Push: nothing to push` or the ref update it sent.
+
+### Bug Fixes
+
+- **The overview lists every changed file instead of the first six.** A repository showed at most six file rows plus a `N more` line, and one past fifty changes started folded, so the files below that line existed nowhere in the list: the cursor could not land on them and `Ctrl+P` could not preview them. Every entry now gets a row and the list scrolls instead — `z` still folds a section by hand, which is now the only thing that hides a file. The parse-time cap of 200 paths per repository goes with it, since it was the second place the tail disappeared. Folding is now the only thing that hides a file, and it takes two keys: `z` folds the section under the cursor, the new `Z` folds or unfolds all of them, and a file row indents so its status letter starts in the repository's name column instead of under the fold arrow. `Y` copies the row's page: the repository path on a repo row, the file's absolute path on a file row -- absolute rather than the Status panel's relative path, because this page spans checkouts and a bare path would not say which one.
+
+### Removed
+
+- **`pigit -i` / `--information` and the `[info]` config section are gone.** The flag printed the repository's path, remote, branch and log head, which the TUI's header and Welcome sheet already show, and the command cost a `get_repo_desc` path in `GitApi` plus an `[info] repo_include` key that nothing else read. A config that still carries `[info]` now gets a warning naming the removed flag instead of being ignored in silence.
+
+## 2.14.1 (2026-12-09)
+
+### Improvements
 
 - **An unconsumed bubbled event logs at DEBUG instead of warning.** `bubble_event` warned for every event that reached the top of the parent chain unconsumed, but most of them are broadcasts rather than commands: `selection_changed` is published so header, footer and preview subscribers can update their own state and return `None`, so "nobody consumed it" is the normal case. It was the dominant line in the runtime log and every record was written and flushed to the rotating file on each keystroke; it is diagnostic detail now, and the default INFO configuration never writes it.
 
@@ -23,11 +35,8 @@ Release notes for **2.0.0 and later**. Older versions are in the repository
 
 - **A member checkout opens as a repository, not as the workspace overview.** The config file was looked up from the starting directory upwards to the filesystem root, so starting pigit inside a member checkout showed the overview instead of that repository's own panels. Working in a repository is what a member checkout is for, and the overview is one `cd ..` away; only the starting directory is consulted now, which also removes the "is this directory inside a member repository" check — a member repository has no config of its own, so it simply opens as one. The config still wins over the `git rev-parse` probe, which is what keeps workspace mode reachable when the workspace root carries a `.git` of its own; `-w /path/to/workspace` still starts one from anywhere and `PIGIT_NO_WORKSPACE=1` still ignores the file.
 - **Combined merge hunk headers are parsed rather than resetting the line numbers.** `@@@ -1,5 -1,5 +1,5 @@@` — one `-` range per parent plus one `+` range for the result — passed the `startswith("@@")` branch but not the unified-header regex, so both diff walks logged `Unexpected @@ line format` and reset the line-number counters to zero, on every refresh of a history with merges. The result-side `+` range now seeds the new-line counter and the leftmost parent range seeds the old one, since the single-number gutter cannot show every parent. Known limit, unchanged: the body-line classifier still reads combined lines with the unified heuristics, so a combined `- parent` line in a later column can shift a number by one.
-- **The overview lists every changed file instead of the first six.** A repository showed at most six file rows plus a `N more` line, and one past fifty changes started folded, so the files below that line existed nowhere in the list: the cursor could not land on them and `Ctrl+P` could not preview them. Every entry now gets a row and the list scrolls instead — `z` still folds a section by hand, which is now the only thing that hides a file. The parse-time cap of 200 paths per repository goes with it, since it was the second place the tail disappeared. Folding is now the only thing that hides a file, and it takes two keys: `z` folds the section under the cursor, the new `Z` folds or unfolds all of them, and a file row indents so its status letter starts in the repository's name column instead of under the fold arrow. `Y` copies the row's page: the repository path on a repo row, the file's absolute path on a file row -- absolute rather than the Status panel's relative path, because this page spans checkouts and a bare path would not say which one.
 
 ### Removed
-
-- **`pigit -i` / `--information` and the `[info]` config section are gone.** The flag printed the repository's path, remote, branch and log head, which the TUI's header and Welcome sheet already show, and the command cost a `get_repo_desc` path in `GitApi` plus an `[info] repo_include` key that nothing else read. A config that still carries `[info]` now gets a warning naming the removed flag instead of being ignored in silence.
 
 - **`repo mkbranch` and `repo switch` are gone.** They created or switched one branch across many managed repositories, with pre-flight checks, parallel execution and an auto-stash around uncommitted work — roughly 840 lines of handler, pre-flight and stash code for a batch workflow that turned out to have no callers and that this documentation never covered. This is a breaking change for anyone scripting them: the equivalent is now one `pigit cmd` run per repository, or plain `git` in a loop. `repo add`, `rm`, `update`, `ll`, `rename`, `cd`, `clear`, `report`, `fetch`, `pull` and `push` are unchanged.
 
