@@ -410,6 +410,7 @@ class PigitApplication(Application):
                 config=self._config,
                 get_focus_path=lambda: self._repo_path,
                 on_open=self._switch_repo,
+                on_toggle_preview=self.toggle_side_preview,
                 refresh_sec=self._workspace.refresh_sec,
                 get_loop=lambda: self._loop,
                 id="workspace",

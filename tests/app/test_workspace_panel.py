@@ -696,3 +696,21 @@ def test_copy_on_an_empty_workspace_does_nothing():
         panel.copy_path()
 
     run.assert_not_called()
+
+
+# ---- side diff preview ----
+
+
+def test_ctrl_p_asks_whether_to_show_the_diff_preview():
+    toggle = Mock()
+    panel = _panel([_dirty("api", 1)], on_toggle_preview=toggle)
+
+    panel._key_handlers["ctrl p"]()
+
+    assert toggle.call_count == 1
+
+
+def test_ctrl_p_without_a_handler_is_a_no_op():
+    panel = _panel([_dirty("api", 1)])
+
+    panel._key_handlers["ctrl p"]()

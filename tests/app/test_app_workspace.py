@@ -327,6 +327,21 @@ def test_goto_workspace_routes_to_the_overview(tmp_path):
 
 
 @needs_git
+def test_ctrl_p_toggles_the_diff_preview_on_the_overview(tmp_path, monkeypatch):
+    monkeypatch.setattr("pigit.app.terminal_size", lambda: (140, 24))
+    app = _mounted(tmp_path, _workspace(api=str(tmp_path / "api")))
+    app._is_large_screen = True
+    app._tab_view.route_to("workspace")
+    app._apply_body_widths(140)
+    assert "preview" in [child.id for child in app._split_pane.children]
+
+    app._root._handle_event("ctrl p")
+
+    assert app._diff_preview_wanted is False
+    assert "preview" not in [child.id for child in app._split_pane.children]
+
+
+@needs_git
 def test_entering_the_repo_that_is_already_open_does_not_rebuild_it(tmp_path):
     """The overview opens on the live repo; rebuilding it would dispose the
     session, drop every open sheet and lose the panel state."""

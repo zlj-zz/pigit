@@ -81,6 +81,7 @@ class WorkspacePanel(OptionList):
         config: "AppConfig",
         get_focus_path: Callable[[], str],
         on_open: Callable[[str], None],
+        on_toggle_preview: Callable[[], None] | None = None,
         refresh_sec: int = 0,
         get_loop: Callable[[], object | None] | None = None,
         id: str | None = None,
@@ -97,6 +98,7 @@ class WorkspacePanel(OptionList):
         self._config = config
         self._get_focus_path = get_focus_path
         self._on_open = on_open
+        self._on_toggle_preview = on_toggle_preview
         self._refresh_sec = refresh_sec
         self._get_loop = get_loop
         self._timer_id: int | None = None
@@ -328,6 +330,12 @@ class WorkspacePanel(OptionList):
         else:
             self._folded.clear()
         self._rebuild(self._cursor_identity(), announce=True)
+
+    @bind_action("toggle_preview", "ctrl p", desc="Toggle diff preview")
+    def toggle_preview(self) -> None:
+        """Show or hide the Workspace side diff preview on a large screen."""
+        if self._on_toggle_preview is not None:
+            self._on_toggle_preview()
 
     @bind_action("refresh", "r", desc="Re-read every repository's status")
     def refresh_now(self) -> None:
