@@ -93,7 +93,6 @@ class TestRepo:
 
         assert git.get_remote_url() == "https://github.com/zlj-zz/test-repo"
 
-        assert git.get_repo_desc()
         assert git.get_config()
 
     @pytest.mark.parametrize(

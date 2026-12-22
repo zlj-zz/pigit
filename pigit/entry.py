@@ -123,11 +123,6 @@ def _color_index(count: int) -> str:
     help="Display the config of current git repository and exit.",
 )
 @argument(
-    "-i --information",
-    action="store_true",
-    help="Show some information about the current git repository.",
-)
-@argument(
     "-w --workspace",
     type=str,
     metavar="PATH",
@@ -215,11 +210,6 @@ def pigit(args: Namespace, _) -> None:
         from .info import show_gitconfig
 
         page_output(console.render(show_gitconfig()))
-
-    elif args.information:
-        console.echo(
-            ctx.git_api.get_repo_desc(include_part=ctx.config.get().info.repo_include)
-        )
 
     elif args.ignore_type:
         from .git import create_gitignore

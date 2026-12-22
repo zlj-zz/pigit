@@ -24,6 +24,8 @@
 
 ### Removed
 
+- **`pigit -i` / `--information` and the `[info]` config section are gone.** The flag printed the repository's path, remote, branch and log head, which the TUI's header and Welcome sheet already show, and the command cost a `get_repo_desc` path in `GitApi` plus an `[info] repo_include` key that nothing else read. A config that still carries `[info]` now gets a warning naming the removed flag instead of being ignored in silence.
+
 - **`repo mkbranch` and `repo switch` are gone.** They created or switched one branch across many managed repositories, with pre-flight checks, parallel execution and an auto-stash around uncommitted work — roughly 840 lines of handler, pre-flight and stash code for a batch workflow that turned out to have no callers and that the README never documented. This is a breaking change for anyone scripting them: the equivalent is now one `pigit cmd` run per repository, or plain `git` in a loop. `repo add`, `rm`, `update`, `ll`, `rename`, `cd`, `clear`, `report`, `fetch`, `pull` and `push` are unchanged.
 
 ## 2.14.0 (2026-12-08)

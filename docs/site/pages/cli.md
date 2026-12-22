@@ -4,7 +4,7 @@ For scripting, CI, or quick tasks, pigit exposes sub-commands and flags. The
 TUI starts automatically when no sub-command is given.
 
 ```bash
-pigit [-h] [-i] [-f] [-r] [-v] [-c [PATH]] [--create-ignore TYPE]
+pigit [-h] [-f] [-r] [-v] [-c [PATH]] [--create-ignore TYPE]
       [--init [SHELL]] [--create-config] [--with-keybindings]
       {cmd,repo,open} ...
 ```
@@ -61,7 +61,6 @@ pigit open -p           # print URL only
 
 | Flag | Description |
 |------|-------------|
-| `-i`, `--information` | Repository info |
 | `-f`, `--config` | Local git config |
 | `-r`, `--report` | Pigit description |
 | `-c [PATH]`, `--count [PATH]` | Code statistics |

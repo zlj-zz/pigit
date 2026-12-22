@@ -10,7 +10,6 @@ import tomllib
 from .config_data import (
     ConfigData,
     CounterConfig,
-    InfoConfig,
     RepoConfig,
     LogConfig,
     AppConfig,
@@ -109,12 +108,6 @@ class Config:
         # Output format of statistical results. Supported: [table, simple]
         # When the command line width is not enough, the `simple` format is forced.
         format = "{counter_format}"
-
-        [info]
-
-        # Control which parts need to be displayed when viewing git repository information.
-        # Support: (path, remote, branch, log, summary)
-        repo_include = {repo_info_include}
 
         [repo]
 
@@ -262,15 +255,11 @@ class Config:
             format=counter_format,
         )
 
-        # Parse [info] section
-        info_raw = raw.get("info", {})
-        repo_include = info_raw.get("repo_include", ["remote", "branch", "log"])
-        if not isinstance(repo_include, list):
-            repo_include = ["remote", "branch", "log"]
+        # The [info] section configured the -i command's parts, which is gone.
+        if raw.get("info"):
             self._warnings.append(
-                'Config key "info.repo_include" should be a list, using default.'
+                'Config section "info" is ignored; pigit -i was removed.'
             )
-        info = InfoConfig(repo_include=repo_include)
 
         # Parse [repo] section
         repo_raw = raw.get("repo", {})
@@ -360,7 +349,6 @@ class Config:
 
         return ConfigData(
             counter=counter,
-            info=info,
             repo=repo,
             log=log,
             app=app,
@@ -399,7 +387,6 @@ class Config:
                         counter_show_invalid=str(data.counter.show_invalid).lower(),
                         counter_show_icon=str(data.counter.show_icon).lower(),
                         counter_format=data.counter.format,
-                        repo_info_include=data.info.repo_include,
                         repo_auto_append=str(data.repo.auto_append).lower(),
                         log_debug=str(data.log.debug).lower(),
                         log_output=str(data.log.output).lower(),

@@ -20,11 +20,6 @@ class CounterConfig:
 
 
 @dataclass
-class InfoConfig:
-    repo_include: list[str] = field(default_factory=lambda: ["remote", "branch", "log"])
-
-
-@dataclass
 class RepoConfig:
     auto_append: bool = True
 
@@ -59,7 +54,6 @@ class AppConfig:
 @dataclass
 class ConfigData:
     counter: CounterConfig = field(default_factory=CounterConfig)
-    info: InfoConfig = field(default_factory=InfoConfig)
     repo: RepoConfig = field(default_factory=RepoConfig)
     log: LogConfig = field(default_factory=LogConfig)
     app: AppConfig = field(default_factory=AppConfig)

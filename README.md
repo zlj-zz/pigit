@@ -118,7 +118,7 @@ For operations that are cumbersome on the command line—such as staging individ
 For scripting, CI, or quick tasks, Pigit exposes sub-commands and flags.
 
 ```bash
-usage: pigit [-h] [-i] [-f] [-r] [-v] [-c [PATH]] [--create-ignore TYPE]
+usage: pigit [-h] [-f] [-r] [-v] [-c [PATH]] [--create-ignore TYPE]
              [--init [SHELL]] [--create-config] [--with-keybindings]
              {cmd,repo,open} ...
 
@@ -183,7 +183,6 @@ pigit open -p           # print URL instead of opening
 
 | flag | description |
 |------|-------------|
-| `-i`, `--information` | show repository info |
 | `-f`, `--config` | display local git config |
 | `-r`, `--report` | show pigit description |
 | `-c [PATH]`, `--count [PATH]` | code statistics (table or simple format) |
@@ -232,7 +231,6 @@ See [`examples/pigit.toml`](./examples/pigit.toml) for a full template.
 | `[counter]` | `show_invalid` | bool | `False` | show files that cannot be counted |
 | `[counter]` | `show_icon` | bool | `True` | show file icons (requires Nerd Font) |
 | `[counter]` | `format` | str | `table` | output format: `table` or `simple` |
-| `[info]` | `repo_include` | list | `["remote", "branch", "log"]` | sections to show in repo info |
 | `[repo]` | `auto_append` | bool | `True` | auto-add current repo to managed list |
 | `[log]` | `debug` | bool | `False` | debug mode |
 | `[log]` | `output` | bool | `False` | print logs to terminal |
