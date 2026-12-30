@@ -174,17 +174,6 @@ class TestAllocLane:
         idx = _alloc_lane(lanes, prefer_after=1)
         assert idx == 2
 
-    def test_respects_exclude(self):
-        lanes = [None, None, "a"]
-        idx = _alloc_lane(lanes, prefer_after=0, exclude={0})
-        assert idx == 1
-
-    def test_exclude_forces_append(self):
-        lanes = [None]
-        idx = _alloc_lane(lanes, prefer_after=0, exclude={0})
-        assert idx == 1
-        assert lanes == [None, None]
-
 
 class TestGraphLayoutStreaming:
     """Batched ``extend`` must equal one-shot ``compute_graph_rows``."""

@@ -137,8 +137,6 @@ def test_head_commit_glyph_uses_fg_head_commit() -> None:
         GraphRow(
             lanes_before=[],
             commit_lane=0,
-            closed_lanes=[],
-            opened_lanes=[],
             lanes_after=[commit.sha],
         )
     ]
@@ -164,8 +162,6 @@ def test_unpushed_head_uses_yellow_over_head_blue() -> None:
         GraphRow(
             lanes_before=[],
             commit_lane=0,
-            closed_lanes=[],
-            opened_lanes=[],
             lanes_after=[commit.sha],
         )
     ]
@@ -184,8 +180,6 @@ def test_head_glyph_stays_semantic_under_steal() -> None:
         GraphRow(
             lanes_before=[],
             commit_lane=0,
-            closed_lanes=[],
-            opened_lanes=[],
             lanes_after=[commit.sha],
         )
     ]

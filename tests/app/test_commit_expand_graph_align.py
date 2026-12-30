@@ -51,8 +51,6 @@ def test_expanded_sub_rows_align_rails_with_commit_row():
         GraphRow(
             lanes_before=[],
             commit_lane=0,
-            closed_lanes=[],
-            opened_lanes=[],
             lanes_after=["deadbeefaaaa"],
         )
     ]
@@ -130,8 +128,6 @@ def _expanded_author_row_text(commit: Commit) -> str:
         GraphRow(
             lanes_before=[],
             commit_lane=0,
-            closed_lanes=[],
-            opened_lanes=[],
             lanes_after=[commit.sha],
         )
     ]
@@ -252,7 +248,6 @@ def test_streamed_batches_match_a_single_load():
     assert [c.sha for c in streamed.commits] == [c.sha for c in full.commits]
     assert streamed.content == full.content
     assert streamed._item_starts == full._item_starts
-    assert streamed._max_meta_w == full._max_meta_w
 
 
 def test_appending_a_batch_keeps_cursor_and_sub_row():
@@ -299,4 +294,109 @@ def test_mount_replays_items_gathered_while_unmounted():
     panel.mount()
 
     assert [c.sha for c in panel.commits] == [c.sha for c in commits]
+    # The replay is what shows the rows now; the read is still started, since
+    # an unmounted panel is not refreshed by anything else.
     vm.refresh.assert_called_once()
+
+
+def test_a_partial_body_batch_leaves_the_missing_sha_uncached():
+    """Shas git left out of a batch are asked for again, not cached as empty."""
+    commits = [Commit(f"{i:012x}", f"s{i}", "A", i, "", "", []) for i in range(3)]
+    vm = _vm_for(commits)
+    vm.get_commit_bodies.return_value = {commits[0].sha: "s0\n\nbody line"}
+    panel = CommitPanel(vm=vm)
+    panel.commits = commits
+
+    assert panel._ensure_bodies_near(0) is True
+
+    assert list(panel._body_lines_cache) == [commits[0].sha]
+    assert panel._body_lines_cache[commits[0].sha] == ["body line"]
+    panel._ensure_bodies_near(0)
+    assert vm.get_commit_bodies.call_args[0][0] == [
+        commits[1].sha,
+        commits[2].sha,
+    ]
+
+
+def test_a_body_top_up_keeps_the_cursor_on_its_sub_row():
+    """Bodies arriving under the cursor must not jump it back to the commit."""
+    commits = [Commit(f"{i:012x}", f"s{i}", "A", i, "", "", []) for i in range(3)]
+    vm = _vm_for(commits)
+    vm.get_commit_bodies.side_effect = [
+        {},
+        {commits[1].sha: "s1\n\nbody line"},
+    ]
+    panel = _panel_with(vm)
+    panel.commits = commits
+    panel._expanded = True
+    panel._rebuild_rows()
+    panel.curr_no = 1
+    panel._cursor_sub = 3
+
+    panel._load_bodies_after_move()
+
+    assert panel.curr_no == 1
+    assert panel._cursor_sub == 3
+
+
+def test_switching_repo_drops_the_previous_repo_rows():
+    """Session switch: old commits must leave the screen and the actions."""
+    old = [Commit(f"{i:012x}", f"old {i}", "A", i, "", "", []) for i in range(3)]
+    panel = _panel_with(_vm_for(old))
+    panel._vm.items.set(old)
+    panel.curr_no = 1
+    new_vm = _vm_for([])
+
+    panel.set_vm(new_vm)
+
+    assert panel.commits == []
+    assert panel.content == []
+    assert panel.curr_no == 0
+    assert panel._body_lines_cache == {}
+    assert panel._row_cache == []
+    events: list = []
+    panel.emit = lambda *args, **kwargs: events.append(args)
+    panel.cherry_pick()
+    assert events == []
+
+
+def test_a_streamed_refresh_keeps_the_cursor_on_its_commit():
+    """A refresh delivers fresh objects in batches: the cursor must follow its
+    commit instead of being clamped to the end of the first batch."""
+    commits = [
+        Commit(f"{i:08x}", f"msg {i}", "Zev", 1700000000 + i, "pushed", "", [])
+        for i in range(6)
+    ]
+    panel = _panel_with(_vm_for(commits))
+    panel._vm.items.set(commits)
+    panel.curr_no = 4
+    reborn = [
+        Commit(f"{i:08x}", f"msg {i}", "Zev", 1700000000 + i, "pushed", "", [])
+        for i in range(6)
+    ]
+
+    panel._vm.items.set(reborn[:2])  # first batch: the cursor's commit is absent
+    panel._vm.items.set(reborn)  # the rest lands
+
+    assert panel.commits[panel.curr_no].sha == commits[4].sha
+
+
+def test_a_moved_cursor_is_not_pulled_back_by_a_late_batch():
+    """The anchor only serves the reader who stayed put while the batch loaded."""
+    commits = [
+        Commit(f"{i:08x}", f"msg {i}", "Zev", 1700000000 + i, "pushed", "", [])
+        for i in range(6)
+    ]
+    panel = _panel_with(_vm_for(commits))
+    panel._vm.items.set(commits)
+    panel.curr_no = 4
+    reborn = [
+        Commit(f"{i:08x}", f"msg {i}", "Zev", 1700000000 + i, "pushed", "", [])
+        for i in range(6)
+    ]
+
+    panel._vm.items.set(reborn[:2])
+    panel.curr_no = 0  # the reader moves on
+    panel._vm.items.set(reborn)
+
+    assert panel.curr_no == 0

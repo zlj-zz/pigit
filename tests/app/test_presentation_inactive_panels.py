@@ -171,8 +171,6 @@ def test_unpushed_commit_glyph_stays_semantic_under_steal() -> None:
         GraphRow(
             lanes_before=[],
             commit_lane=0,
-            closed_lanes=[],
-            opened_lanes=[],
             lanes_after=["deadbeefaaaa"],
         )
     ]

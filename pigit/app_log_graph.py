@@ -37,7 +37,12 @@ class GraphLayout:
         2. Replace the commit lane with the commit's first parent (or clear it).
         3. For each additional parent (merge), open a new lane to the right of
            ``commit_lane``.
-        4. Trim trailing ``None`` slots so column count tracks the active set.
+        4. Clear the lanes that closed, then trim trailing ``None`` slots so
+           column count tracks the active set.
+
+        The closing lanes are cleared only after the parents are allocated:
+        they still hold this commit's SHA while allocation runs, so the
+        allocator cannot hand them out again on the same row.
         """
         lanes = self._lanes
         rows: list[GraphRow] = []
@@ -57,21 +62,13 @@ class GraphLayout:
                 closed_lanes = []
 
             lanes[commit_lane] = parents[0] if parents else None
-            excluded: set[int] = set()
+
+            for parent_sha in parents[1:]:
+                slot = _alloc_lane(lanes, prefer_after=commit_lane + 1)
+                lanes[slot] = parent_sha
+
             for i in closed_lanes:
                 lanes[i] = None
-                excluded.add(i)
-
-            opened_lanes: list[int] = []
-            for parent_sha in parents[1:]:
-                slot = _alloc_lane(
-                    lanes,
-                    prefer_after=commit_lane + 1,
-                    exclude=excluded,
-                )
-                lanes[slot] = parent_sha
-                opened_lanes.append(slot)
-                excluded.add(slot)
 
             while lanes and lanes[-1] is None:
                 lanes.pop()
@@ -80,8 +77,6 @@ class GraphLayout:
                 GraphRow(
                     lanes_before=lanes_before,
                     commit_lane=commit_lane,
-                    closed_lanes=closed_lanes,
-                    opened_lanes=opened_lanes,
                     lanes_after=list(lanes),
                 )
             )
@@ -94,17 +89,10 @@ def compute_graph_rows(commits: Sequence[Commit]) -> list[GraphRow]:
     return GraphLayout().extend(commits)
 
 
-def _alloc_lane(
-    lanes: list[str | None],
-    *,
-    prefer_after: int = 0,
-    exclude: set[int] | None = None,
-) -> int:
-    """First ``None`` slot at index ``>= prefer_after`` and not in ``exclude``;
-    append a new lane otherwise."""
-    excl = exclude or set()
+def _alloc_lane(lanes: list[str | None], *, prefer_after: int = 0) -> int:
+    """First ``None`` slot at index ``>= prefer_after``; append otherwise."""
     for i in range(prefer_after, len(lanes)):
-        if lanes[i] is None and i not in excl:
+        if lanes[i] is None:
             return i
     lanes.append(None)
     return len(lanes) - 1
