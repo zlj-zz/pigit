@@ -3,6 +3,13 @@
 Release notes for **2.0.0 and later**. Older versions are in the repository
 [CHANGELOG.md](https://github.com/zlj-zz/pigit/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+### Bug Fixes
+
+- **`Ctrl+P` shows the diff preview on the workspace overview.** `toggle_side_preview()` already handled `WorkspacePanel`, the split pane already mounted the preview for that tab and the keyboard reference already listed the key there, but the panel had no binding, so the key fell through to nothing; it now toggles the same side preview the Status and Stash panels use.
+- **The branch panel marks a tracked branch instead of repeating its name.** Every local row printed its upstream beside it, and the metadata block was as wide as the longest upstream name, so on a split screen the branch names were cut to `feature/zev/cu…` while the redundant `origin/…` had room. A branch tracking `<remote>/<same name>` now shows a `↗` mark; a differently named upstream still shows its name, capped at `BranchPanel.MAX_UPSTREAM_W` so it cannot squeeze the branch name. When a row still runs out of room the name is cut in the middle (`feature/zev…-level-sync`), not at the tail: `feature/zev/` is the part neighbouring rows share and the tail is what tells them apart.
+
 ## 2.14.2 (2026-12-22)
 
 ### Features
@@ -15,7 +22,7 @@ Release notes for **2.0.0 and later**. Older versions are in the repository
 
 ### Bug Fixes
 
-- **The overview lists every changed file instead of the first six.** A repository showed at most six file rows plus a `N more` line, and one past fifty changes started folded, so the files below that line existed nowhere in the list: the cursor could not land on them and `Ctrl+P` could not preview them. Every entry now gets a row and the list scrolls instead — `z` still folds a section by hand, which is now the only thing that hides a file. The parse-time cap of 200 paths per repository goes with it, since it was the second place the tail disappeared. Folding is now the only thing that hides a file, and it takes two keys: `z` folds the section under the cursor, the new `Z` folds or unfolds all of them, and a file row indents so its status letter starts in the repository's name column instead of under the fold arrow. `Y` copies the row's page: the repository path on a repo row, the file's absolute path on a file row -- absolute rather than the Status panel's relative path, because this page spans checkouts and a bare path would not say which one. `Ctrl+P` now shows that preview on this page too: it was documented for the overview and the preview pane could already render a workspace row, but the panel had no binding, so the key fell through to nothing.
+- **The overview lists every changed file instead of the first six.** A repository showed at most six file rows plus a `N more` line, and one past fifty changes started folded, so the files below that line existed nowhere in the list: the cursor could not land on them and `Ctrl+P` could not preview them. Every entry now gets a row and the list scrolls instead — `z` still folds a section by hand, which is now the only thing that hides a file. The parse-time cap of 200 paths per repository goes with it, since it was the second place the tail disappeared. Folding is now the only thing that hides a file, and it takes two keys: `z` folds the section under the cursor, the new `Z` folds or unfolds all of them, and a file row indents so its status letter starts in the repository's name column instead of under the fold arrow. `Y` copies the row's page: the repository path on a repo row, the file's absolute path on a file row -- absolute rather than the Status panel's relative path, because this page spans checkouts and a bare path would not say which one.
 
 ### Removed
 
