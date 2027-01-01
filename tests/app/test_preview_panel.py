@@ -545,7 +545,9 @@ def test_a_workspace_row_captures_the_repository_it_belongs_to():
 def test_two_repositories_with_one_path_do_not_share_a_preview():
     panel = PreviewPanel(workspace_loader=lambda *_args: ([], DiffType.UNSTAGED))
     first = panel._capture_request(_FakeWorkspacePanel(("/work/api", "src/x.py", " M")))
-    second = panel._capture_request(_FakeWorkspacePanel(("/work/web", "src/x.py", " M")))
+    second = panel._capture_request(
+        _FakeWorkspacePanel(("/work/web", "src/x.py", " M"))
+    )
 
     assert first is not None and second is not None
     assert first.key != second.key
@@ -565,7 +567,9 @@ def test_the_workspace_loader_reads_the_requested_checkout():
         return ["diff line"], DiffType.STAGED
 
     panel = PreviewPanel(workspace_loader=loader)
-    request = panel._capture_request(_FakeWorkspacePanel(("/work/api", "src/x.py", "M ")))
+    request = panel._capture_request(
+        _FakeWorkspacePanel(("/work/api", "src/x.py", "M "))
+    )
 
     lines, diff_type, _sources = panel._load_lines(request)
 
@@ -606,7 +610,9 @@ def test_reload_ignores_workspace_previews():
     """They belong to another repository and carry a status captured earlier;
     the overview re-emits its selection after its own probe instead."""
     panel = PreviewPanel(workspace_loader=lambda *_a: (["line"], DiffType.UNSTAGED))
-    panel._request = panel._capture_request(_FakeWorkspacePanel(("/work/api", "x.py", " M")))
+    panel._request = panel._capture_request(
+        _FakeWorkspacePanel(("/work/api", "x.py", " M"))
+    )
 
     with patch("pigit.app_diff_preview.run_async") as run_async:
         panel.reload()

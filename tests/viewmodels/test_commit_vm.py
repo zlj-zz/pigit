@@ -25,6 +25,7 @@ _COMMITS = [
 def _drain(vm) -> list:
     """Run the commit stream synchronously, applying every batch."""
     batches: list = []
+    vm._requested = vm._log_ref  # what refresh() does before starting a stream
     vm._stream_commits(lambda batch: (batches.append(batch), True)[1])
     for batch in batches:
         vm._apply_batch(batch)
@@ -170,9 +171,11 @@ def test_stream_falls_back_when_pinned_ref_dangles(commit_vm):
 def test_apply_batch_drops_stale_result(commit_vm):
     """Batches for an old ref must not clobber a newer pin."""
     commit_vm._log_ref = "origin/foo"
+    commit_vm._requested = "origin/foo"  # what refresh() stamps on start
     stale = _batches_only(commit_vm)[0]
     assert stale.requested == "origin/foo"
     commit_vm._log_ref = "origin/bar"  # user re-pins before the batch lands
+    commit_vm._requested = "origin/bar"
     commit_vm._apply_batch(stale)
     assert commit_vm.log_ref == "origin/bar"
     assert list(commit_vm.items.value) == list(_COMMITS)  # untouched
@@ -298,3 +301,25 @@ def test_zero_log_limit_reads_everything(commit_vm):
     commit_vm._log_limit = 0
     _drain(commit_vm)
     commit_vm._git.iter_commits.assert_called_with("main", limit=False)
+
+
+def test_a_dangling_pin_fallback_delivers_every_batch(commit_vm):
+    """The fallback stream must not stop at its first batch.
+
+    The superseded guard compared against ``_log_ref``, which the first batch
+    had already moved to the resolved ref, so batches 2..N were dropped while
+    the worker kept walking the whole history.
+    """
+    commits = [Commit(f"{i:04x}", f"s{i}", "A", i, "", "", []) for i in range(5)]
+    commit_vm._git.verify_commitish.side_effect = GitError("bad ref")
+    commit_vm._log_ref = "feature"
+    commit_vm.STREAM_BATCH = 2
+    commit_vm._git.iter_commits.side_effect = [
+        iter([]),  # "feature" dangles
+        iter(commits),  # fallback to the checkout
+    ]
+
+    _drain(commit_vm)
+
+    assert [c.sha for c in commit_vm.items.value] == [c.sha for c in commits]
+    assert len(commit_vm.graph_rows) == len(commits)

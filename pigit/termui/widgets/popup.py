@@ -203,8 +203,8 @@ class AlertDialogBody(Component):
     ESC is handled by the :class:`Popup` shell.
     """
 
-    #: Frame title. The scroll position is the right border's thumb; a line
-    #: range in the title would only repeat it.
+    #: Frame title when the caller names nothing. The scroll position is the
+    #: right border's thumb; a line range in the title would only repeat it.
     TITLE = "Confirm"
     #: Rows the dialog spends on chrome rather than message: top and bottom
     #: border, the blank line above the footer, and the footer itself.
@@ -243,6 +243,8 @@ class AlertDialogBody(Component):
         self._outer_w = 42
         self.outer_row_count = 8
         self._kind: FeedbackKind | None = None
+        #: Frame title for the alert on screen; ``prepare`` replaces it.
+        self._title = self.TITLE
         self._content_rows: list[list[Segment]] = []
         #: First message line shown when the body does not fit; see
         #: :meth:`_max_body_rows`.
@@ -275,15 +277,20 @@ class AlertDialogBody(Component):
         on_result: Callable[[bool], None],
         *,
         kind: FeedbackKind | None = None,
+        title: str | None = None,
     ) -> None:
-        """Configure message, semantic kind, and callback, then open the alert.
+        """Configure message, title, semantic kind, and callback, then open it.
 
         ``kind`` colors the border and OK action (``ERROR`` for irreversible
-        confirms). ``None`` keeps the neutral chrome.
+        confirms). ``None`` keeps the neutral chrome. ``title`` rides the frame's
+        top border, the one line a reader sees before the message, so it is where
+        an action names itself; ``None`` and a blank title both fall back to
+        :attr:`TITLE`.
         """
         self._message = sanitize_for_display(message)
         self._on_result = on_result
         self._kind = kind
+        self._title = self._frame_title(title)
         # A fresh message starts at the top, whatever the last one scrolled to.
         self._scroll_i = 0
         self._apply_chrome()
@@ -293,7 +300,7 @@ class AlertDialogBody(Component):
     def _apply_chrome(self) -> None:
         """Set border/title colors from theme and optional feedback kind."""
         theme = get_theme()
-        self._frame.title = self.TITLE
+        self._frame.title = self._title
         self._frame.bg = theme.bg_chrome
         style = style_for(self._kind)
         if style is not None:
@@ -302,6 +309,16 @@ class AlertDialogBody(Component):
         else:
             self._frame.fg = theme.fg_primary
             self._frame.style_flags = 0
+
+    def _frame_title(self, title: str | None) -> str:
+        """Frame title for one alert: its first line, or :attr:`TITLE`.
+
+        The title rides the top border, which is a single row: a newline in it
+        would be painted as a cell and break the border, and a title of spaces
+        would erase the rule it sits in.
+        """
+        first = sanitize_for_display(title or "").splitlines()[:1]
+        return (first[0].strip() if first else "") or self.TITLE
 
     def reset_state(self) -> None:
         """Close the alert dialog body."""
@@ -323,7 +340,7 @@ class AlertDialogBody(Component):
         inner_w = max(16, min(inner_w, self._term_cols - 4))
         self._inner_w = inner_w
         self._content_rows = self._build_content_rows()
-        self._frame.title = self.TITLE
+        self._frame.title = self._title
         self._frame.set_inner_size(self._inner_w, len(self._content_rows))
         self._outer_w = self._frame.outer_width
         self.outer_row_count = self._frame.outer_height
@@ -444,8 +461,9 @@ class AlertDialogBody(Component):
                     take = 1  # a single wide char alone exceeds inner
                 wrapped.append(chunk[:take])
                 chunk = chunk[take:]
-            if chunk:
-                wrapped.append(chunk)
+            # Kept even when empty: a blank source line is the paragraph break
+            # the caller wrote, and dropping it glues two paragraphs together.
+            wrapped.append(chunk)
         if not wrapped:
             wrapped = [""]
 
@@ -572,6 +590,7 @@ class AlertDialog(Popup):
         on_result: Callable[[bool], None],
         *,
         kind: FeedbackKind | None = None,
+        title: str | None = None,
     ) -> bool:
         """
         Prepare content, show this popup, and register the overlay host alert session.
@@ -581,13 +600,15 @@ class AlertDialog(Popup):
             on_result: Callback receiving the user's True/False choice.
             kind: Semantic feedback kind for chrome / OK styling.
                 Use ``FeedbackKind.ERROR`` for irreversible confirms.
+            title: Text on the frame's top border; defaults to ``Confirm``.
+                Name the action here -- it is the first line a reader sees.
 
         Returns:
             True if the dialog was shown; False if another modal is already open.
         """
         if _runtime_context.is_modal_open():
             return False
-        self._pane.prepare(message, on_result, kind=kind)
+        self._pane.prepare(message, on_result, kind=kind, title=title)
         self.relayout_content()
         self.show()
         self.begin_session()

@@ -26,17 +26,14 @@ from pigit.termui import (
     palette,
     run_async,
     Segment,
-    show_badge,
     show_sheet,
     show_toast,
 )
 from pigit.termui.widgets import ACCENT_BAR, OptionList, SectionRule
-from pigit.termui.wcwidth_table import wcswidth
 
 from .app_types import CommitSnapshot, GraphRow
 from .app_diff import DiffType
 from .app_theme import THEME, sheet_core
-from .viewmodels.base import ActionResult
 from .viewmodels.commit import ICommitViewModel
 
 if TYPE_CHECKING:
@@ -120,7 +117,7 @@ class CommitPanel(OptionList):
             on_selection_changed=on_selection_changed,
             lazy_load=True,
             id=id,
-            on_search_changed=lambda: self._apply_filter(),
+            on_search_changed=lambda: self._on_search_changed(),
             header=SectionRule("Commit"),
         )
         self._vm = vm
@@ -129,7 +126,6 @@ class CommitPanel(OptionList):
         self._source_map: list[int] = []
         self._rel_time_cache: dict[str, str] = {}
         self._abs_time_cache: dict[str, str] = {}
-        self._max_meta_w = 0
         self._refs_cache: dict[str, tuple[str, list[str], list[str]]] = {}
         self._expanded = False
         # Parsed body lines per sha, bounded: bodies are read on demand for the
@@ -138,6 +134,14 @@ class CommitPanel(OptionList):
         self._vm_unsubs: list[Callable[[], None]] = []
         # Active (non-stolen) left/main Segments; cursor + steal rebuild live.
         self._row_cache: list[tuple[tuple[Segment, ...], tuple[Segment, ...]]] = []
+        #: Commit the cursor was on when a refresh started replacing the list,
+        #: as ``(sha, sub_row)``. A streamed refresh delivers a new list in
+        #: batches, and ``set_content`` clamps the cursor to the first batch's
+        #: end; the anchor puts it back once its commit lands. ``_anchor_at``
+        #: is the cursor value the clamp left behind, so a reader who moves on
+        #: is not pulled back later.
+        self._cursor_anchor: tuple[str, int] | None = None
+        self._anchor_at: int | None = None
 
     keymap_namespace = "commit"
     tab_key = "4"
@@ -170,10 +174,24 @@ class CommitPanel(OptionList):
         """Top up bodies around the cursor in expanded mode (then re-lay out)."""
         if not self._expanded or not self._ensure_bodies_near(self.curr_no):
             return
-        saved_idx = self.curr_no
+        self._relayout(keep_sub=True)
+
+    def _relayout(self, *, keep_sub: bool) -> None:
+        """Rebuild the rows, keeping the commit (and optionally the sub-row).
+
+        A rebuild lays out every commit again, which resets the sub-row cursor;
+        toggling expansion wants that reset, a body top-up under the cursor does
+        not.
+        """
+        saved_idx, saved_sub = self.curr_no, self._cursor_sub
         self._rebuild_rows()
-        if self.commits:
-            self.curr_no = max(0, min(saved_idx, len(self.commits) - 1))
+        if not self.commits:
+            return
+        self.curr_no = max(0, min(saved_idx, len(self.commits) - 1))
+        if keep_sub:
+            span = self._item_span(self.curr_no)
+            self._cursor_sub = max(0, min(saved_sub, span - 1))
+        self._scroll_into_view()
 
     @bind_action("view_diff", "enter", desc="View commit diff", tip="View")
     def view_diff(self) -> None:
@@ -242,11 +260,7 @@ class CommitPanel(OptionList):
         self._expanded = not self._expanded
         if self._expanded:
             self._ensure_bodies_near(self.curr_no)
-        saved_idx = self.curr_no
-        self._rebuild_rows()
-        if self.commits:
-            self.curr_no = max(0, min(saved_idx, len(self.commits) - 1))
-            self._scroll_into_view()
+        self._relayout(keep_sub=False)
 
     @bind_action("search", "/", desc="Filter commit list by message or SHA")
     def search(self) -> None:
@@ -305,7 +319,9 @@ class CommitPanel(OptionList):
         # remounting a warm panel shows its rows instead of a skeleton.
         self.loading = True
         # Signals only fire on change: a stream that finished while this panel
-        # was unmounted must be replayed, or the list stays stale.
+        # was unmounted must be replayed, or the list stays stale. A cold VM
+        # still needs its first read, but re-reading on every tab switch would
+        # replace the rows under the cursor for nothing.
         if self._vm.items.value:
             self._on_items_changed()
         self._vm.refresh()
@@ -324,13 +340,46 @@ class CommitPanel(OptionList):
     def set_vm(self, vm: ICommitViewModel) -> None:
         """Retarget this panel to a new Commit ViewModel (repo session switch).
 
-        Session owns VM lifetime; this only rebinds signals and reloads.
+        Session owns VM lifetime; the previous repo's rows and caches go with
+        the old ViewModel, so nothing from them can be acted on.
         """
         self._unbind_vm_signals()
         self._vm = vm
+        self._reset_state()
         if self.is_mounted():
             self._bind_vm_signals()
             self._vm.refresh()
+
+    def _on_search_changed(self) -> None:
+        """Filter change is the reader's own move: drop a pending cursor anchor."""
+        self._cursor_anchor = None
+        self._anchor_at = None
+        self._apply_filter()
+
+    def _reset_state(self) -> None:
+        """Drop everything derived from the previous repo's commits.
+
+        Between the switch and the first streamed batch the old rows would
+        still be on screen, and cherry-pick / diff would fire them at the new
+        repo.
+        """
+        self._all_commits = []
+        self.commits = []
+        self._source_map = []
+        self._rel_time_cache.clear()
+        self._abs_time_cache.clear()
+        self._refs_cache.clear()
+        self._body_lines_cache.clear()
+        self._row_cache = []
+        self._cursor_anchor = None
+        self._anchor_at = None
+        # A filter typed against the old repo must not silently filter the new
+        # one's first batch.
+        self._search_active = False
+        self._search_query = ""
+        self.curr_no = 0
+        self.loading = True
+        self.set_content([])
 
     def _unbind_vm_signals(self) -> None:
         """Drop subscriptions to the current ViewModel (if any)."""
@@ -360,8 +409,39 @@ class CommitPanel(OptionList):
         if self._extends_current(commits):
             self._append_commits(commits)
             return
+        self._remember_cursor()
         self._all_commits = commits
         self._apply_filter()
+        self._restore_cursor()
+
+    def _remember_cursor(self) -> None:
+        """Remember the commit under the cursor before the list is replaced."""
+        commit = self._current_commit()
+        if commit is not None:
+            self._cursor_anchor = (commit.sha, self._cursor_sub)
+            self._anchor_at = None
+
+    def _restore_cursor(self) -> None:
+        """Put the cursor back on the remembered commit once it has landed."""
+        anchor = self._cursor_anchor
+        if anchor is None:
+            return
+        sha, sub = anchor
+        if self._anchor_at is not None and self.curr_no != self._anchor_at:
+            # The reader moved while the batch was loading; stop chasing.
+            self._cursor_anchor = None
+            self._anchor_at = None
+            return
+        for idx, commit in enumerate(self.commits):
+            if commit.sha == sha:
+                self._cursor_anchor = None
+                self._anchor_at = None
+                self.curr_no = idx
+                span = self._item_span(idx)
+                self._cursor_sub = max(0, min(sub, span - 1))
+                self._scroll_into_view()
+                return
+        self._anchor_at = self.curr_no
 
     def _extends_current(self, commits: list[Commit]) -> bool:
         """True when *commits* only adds to what is already listed.
@@ -391,10 +471,10 @@ class CommitPanel(OptionList):
             lines, starts = self._build_expanded(added, row_offset=len(self.content))
             self.append_rows(lines, starts)
         else:
-            lines, max_meta_w = self._build_compact(added)
-            self._max_meta_w = max(self._max_meta_w, max_meta_w)
+            lines = self._build_compact(added)
             self.append_rows(lines)
         self._build_row_cache(from_index=len(commits) - len(added))
+        self._restore_cursor()
         self._notify_change()
 
     def _apply_filter(self) -> None:
@@ -424,7 +504,6 @@ class CommitPanel(OptionList):
                 Segment("No commits yet." if not query else "No matching commits.")
             ]
             self.set_content([])
-            self._max_meta_w = 0
             self._row_cache.clear()
             self._notify_change()
             return
@@ -441,14 +520,6 @@ class CommitPanel(OptionList):
         self._rebuild_rows()
         self._build_row_cache()
         self._notify_change()
-
-    def _handle_result(self, result: ActionResult) -> None:
-        if result.success:
-            show_badge(result.message, duration=1.0, kind=FeedbackKind.SUCCESS)
-        else:
-            show_toast(result.message, duration=2.0, kind=FeedbackKind.ERROR)
-        if result.should_refresh:
-            self._vm.refresh()
 
     def _ensure_bodies_near(self, index: int) -> bool:
         """Read bodies for commits around *index*; True when new ones arrived.
@@ -477,9 +548,11 @@ class CommitPanel(OptionList):
         for commit in self.commits[low:high]:
             if commit.sha in self._body_lines_cache:
                 continue
-            self._body_lines_cache[commit.sha] = self._parse_body(
-                bodies.get(commit.sha, "")
-            )
+            # A partial batch leaves unknown shas out rather than caching an
+            # empty body for them, so the next action asks again.
+            if commit.sha not in bodies:
+                continue
+            self._body_lines_cache[commit.sha] = self._parse_body(bodies[commit.sha])
         while len(self._body_lines_cache) > self.BODY_CACHE_MAX:
             self._body_lines_cache.popitem(last=False)
         return True
@@ -515,25 +588,13 @@ class CommitPanel(OptionList):
             self.set_content(lines)
             self.set_item_starts(starts)
         else:
-            lines, max_meta_w = self._build_compact()
+            lines = self._build_compact()
             self.set_content(lines)
-            self._max_meta_w = max_meta_w
 
-    def _build_compact(
-        self, commits: list[Commit] | None = None
-    ) -> tuple[list[str], int]:
-        """One row per commit (default: the whole list); ``(lines, max_meta_w)``."""
+    def _build_compact(self, commits: list[Commit] | None = None) -> list[str]:
+        """One row per commit (default: the whole list)."""
         source = self.commits if commits is None else commits
-        lines: list[str] = []
-        max_meta_w = 0
-        for commit in source:
-            rel = self._rel_time_cache.get(commit.sha) or relative_time(
-                commit.unix_timestamp
-            )
-            lines.append(self._format_compact(commit))
-            meta = f"  {commit.author}  {rel}"
-            max_meta_w = max(max_meta_w, wcswidth(meta))
-        return lines, max_meta_w
+        return [self._format_compact(commit) for commit in source]
 
     def _build_expanded(
         self, commits: list[Commit] | None = None, *, row_offset: int = 0
@@ -755,10 +816,6 @@ class CommitPanel(OptionList):
             commit.unix_timestamp
         )
         meta = f"  {author}  {rel}"
-        meta_w = wcswidth(meta)
-        reserve = max(self._max_meta_w, meta_w)
-        if reserve > meta_w:
-            meta = " " * (reserve - meta_w) + meta
         row_bg = self._selected_row_bg(bake_active=bake_active) if is_cursor else None
         fg = THEME.fg_muted if bake_active else self.presentation_fg("muted")
         return [Segment(meta, fg=fg, style_flags=0, bg=row_bg)]
@@ -784,7 +841,6 @@ class CommitPanel(OptionList):
                 self._render_rails(
                     self._vm.graph_rows[source_idx],
                     None,
-                    sub=True,
                     cursor_flags=0,
                     graph_active=self.is_presentation_active(),
                 )
@@ -894,49 +950,27 @@ class CommitPanel(OptionList):
         row: GraphRow,
         commit: Commit | None,
         *,
-        sub: bool = False,
         cursor_flags: int,
         graph_active: bool,
         row_bg: tuple[int, int, int] | None = None,
     ) -> list[Segment]:
         """Render graph rails for one row (2 columns per lane).
 
-        ``sub=True`` is used for non-commit rows below a COMMIT row: only
-        active ``lanes_after`` get a vertical pipe, and curve / commit glyphs
-        are skipped (they belong to the commit row only). ``commit`` may be
-        ``None`` in this mode.
+        ``commit`` is ``None`` for the rows below a COMMIT row: only active
+        ``lanes_after`` get a vertical pipe there, and the curve / commit glyphs
+        belong to the commit row alone.
         """
-        if sub:
-            segments: list[Segment] = []
-            for i, sha in enumerate(row.lanes_after):
-                if sha is None:
-                    segments.append(
-                        Segment(
-                            "  ",
-                            fg=THEME.fg_dim,
-                            style_flags=cursor_flags,
-                            bg=row_bg,
-                        )
-                    )
-                    continue
-                lanes = THEME.graph_lane_colors
-                color = lanes[i % len(lanes)]
-                fg = color if graph_active else THEME.fg_dim
-                segments.append(
-                    Segment(
-                        self.GRAPH_VERTICAL + " ",
-                        fg=fg,
-                        style_flags=cursor_flags,
-                        bg=row_bg,
-                    )
-                )
-            return segments
-
-        total_lanes = max(len(row.lanes_before), len(row.lanes_after))
-        segments = []
-        assert commit is not None
+        if commit is None:
+            total_lanes = len(row.lanes_after)
+        else:
+            total_lanes = max(len(row.lanes_before), len(row.lanes_after))
+        closed = set(row.closed_lanes)
+        opened = set(row.opened_lanes)
+        segments: list[Segment] = []
         for i in range(total_lanes):
-            ch, fg = self._lane_glyph(row, i, commit, graph_active=graph_active)
+            ch, fg = self._lane_glyph(
+                row, i, commit, closed=closed, opened=opened, graph_active=graph_active
+            )
             segments.append(
                 Segment(
                     ch + " ",
@@ -951,14 +985,24 @@ class CommitPanel(OptionList):
         self,
         row: GraphRow,
         i: int,
-        commit: Commit,
+        commit: Commit | None,
         *,
+        closed: set[int],
+        opened: set[int],
         graph_active: bool,
     ) -> tuple[str, tuple[int, int, int]]:
         """Pick the glyph and color for lane ``i`` on this row."""
         lanes = THEME.graph_lane_colors
         lane_color = lanes[i % len(lanes)]
         lane_fg = lane_color if graph_active else THEME.fg_dim
+
+        before_active = i < len(row.lanes_before) and row.lanes_before[i] is not None
+        after_active = i < len(row.lanes_after) and row.lanes_after[i] is not None
+        if commit is None:
+            # Sub-row of a commit: a pipe only where a lane is still open.
+            return (
+                (self.GRAPH_VERTICAL, lane_fg) if after_active else (" ", THEME.fg_dim)
+            )
 
         if i == row.commit_lane:
             if not commit.is_pushed():
@@ -968,14 +1012,12 @@ class CommitPanel(OptionList):
                 return self.GRAPH_COMMIT, THEME.fg_head_commit
             return self.GRAPH_COMMIT, lane_color if graph_active else THEME.fg_dim
 
-        if i in row.closed_lanes:
+        if i in closed:
             return self.GRAPH_CLOSE, lane_fg
 
-        if i in row.opened_lanes:
+        if i in opened:
             return self.GRAPH_OPEN, lane_fg
 
-        before_active = i < len(row.lanes_before) and row.lanes_before[i] is not None
-        after_active = i < len(row.lanes_after) and row.lanes_after[i] is not None
         if before_active or after_active:
             return self.GRAPH_VERTICAL, lane_fg
 

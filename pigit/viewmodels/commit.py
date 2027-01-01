@@ -88,6 +88,10 @@ class CommitViewModel(ViewModelBase["Commit"], ICommitViewModel):
         head = git.get_head() or "HEAD"
         self._head: str = head
         self._log_ref: str = head
+        #: The ref the running stream asked for. ``_log_ref`` moves to the
+        #: resolved ref after the first batch, so the superseded check compares
+        #: against this instead of state the check itself rewrites.
+        self._requested: str = head
         self._graph_rows: Signal[list[GraphRow]] = Signal([])
         self._remotes: Signal[tuple[str, ...]] = Signal(())
 
@@ -140,6 +144,7 @@ class CommitViewModel(ViewModelBase["Commit"], ICommitViewModel):
 
     def refresh(self) -> None:
         """Start a background stream; batches are applied on the UI thread."""
+        self._requested = self._log_ref
         self._loader.start_stream(
             self._stream_commits,
             self._guarded(self._apply_batch),
@@ -159,7 +164,10 @@ class CommitViewModel(ViewModelBase["Commit"], ICommitViewModel):
         and retried against the checkout, so the common auto-refresh path never
         pays for a rev-parse.
         """
-        requested = self._log_ref
+        # The ref refresh() stamped on start: re-reading _log_ref here would
+        # let a stream that starts late carry the newer pin and pass the
+        # superseded guard.
+        requested = self._requested
         remotes = tuple(self._git.get_remotes())
         if self._stream_ref(emit, requested, requested, remotes):
             return
@@ -233,7 +241,7 @@ class CommitViewModel(ViewModelBase["Commit"], ICommitViewModel):
         ``graph_rows`` / ``remotes`` are published before ``items`` so list
         subscribers rebuild row caches with rails ready.
         """
-        if batch.requested != self._log_ref:
+        if batch.requested != self._requested:
             return
         self._log_ref = batch.resolved
         if batch.first:

@@ -331,8 +331,7 @@ class PigitApplication(Application):
         if self._workspace is None:
             return {}
         return {
-            repo.name: {"path": repo.path, "meta": {}}
-            for repo in self._workspace.repos
+            repo.name: {"path": repo.path, "meta": {}} for repo in self._workspace.repos
         }
 
     def build_root(self) -> Component:
@@ -411,6 +410,7 @@ class PigitApplication(Application):
                 config=self._config,
                 get_focus_path=lambda: self._repo_path,
                 on_open=self._switch_repo,
+                on_toggle_preview=self.toggle_side_preview,
                 refresh_sec=self._workspace.refresh_sec,
                 get_loop=lambda: self._loop,
                 id="workspace",
@@ -1288,7 +1288,9 @@ class PigitApplication(Application):
         )
 
         if self._workspace is not None:
-            self._open_workspace_switcher(RepoSwitcherSheet, build_repo_switcher_entries)
+            self._open_workspace_switcher(
+                RepoSwitcherSheet, build_repo_switcher_entries
+            )
             return
 
         # Open instantly with the stored branch list, then refresh the meta in
@@ -1371,7 +1373,9 @@ class PigitApplication(Application):
                 return  # repo switched under the refresh
             if sheet is None or not sheet.open:
                 return  # switcher closed or replaced before the refresh landed
-            panel.set_entries(build_entries(repos, current_path=self._repo_path, cwd=""))
+            panel.set_entries(
+                build_entries(repos, current_path=self._repo_path, cwd="")
+            )
 
         run_async(refresh_worker, apply_refresh)
 
@@ -2056,7 +2060,7 @@ class PigitApplication(Application):
         if action in (EventType("mode_changed"), EVT_SELECTION_CHANGED):
             data.setdefault("active", self.presentation_active())
         if action is EventType("action_requested") and data.get("cmd") == "merge":
-            self._on_merge_request(data["source"], data["target"])
+            self._on_merge_request(data["source"], data["target"], data.get("back", ""))
             return True
         if action is EventType("action_requested") and data.get("cmd") == "rebase":
             self._on_rebase_request(data["target"])
@@ -2256,7 +2260,26 @@ class PigitApplication(Application):
             self._toast_palette_result(result)
             return
         if action == "merge":
-            self._on_merge_request(arg, self._branch_vm.current_branch())
+            # The palette merges *arg* into the current branch and leaves the
+            # user there: returning to *arg* would switch branches for them.
+            current = self._branch_vm.current_branch()
+            if not current:
+                show_toast(
+                    "Detached HEAD — check out a branch first",
+                    duration=2.5,
+                    kind=FeedbackKind.WARNING,
+                )
+                return
+            if arg == current:
+                show_toast(
+                    "Already on this branch", duration=1.5, kind=FeedbackKind.WARNING
+                )
+                return
+            ok, message = self._branch_vm.can_merge()
+            if not ok:
+                show_toast(message, duration=2.0, kind=FeedbackKind.WARNING)
+                return
+            self._on_merge_request(arg, current, current)
             return
         if action == "stage":
             if not self._status_vm.needs_stage(idx):
@@ -2357,9 +2380,9 @@ class PigitApplication(Application):
         """Delegate to SequencerControl.on_cherry_pick()."""
         self._sequencer.on_cherry_pick(sha, is_merge)
 
-    def _on_merge_request(self, source: str, target: str) -> None:
+    def _on_merge_request(self, source: str, target: str, back: str = "") -> None:
         """Delegate to MergeWorkflow.on_merge_request()."""
-        self._merge_workflow.on_merge_request(source, target)
+        self._merge_workflow.on_merge_request(source, target, back)
 
     def _record_rewind(self, description: str, pre_sha: str) -> None:
         """Record a HEAD-moving operation for later ``u`` reversal."""
@@ -2400,9 +2423,9 @@ class PigitApplication(Application):
             new_lines = git.load_worktree_file(path)
         return old_lines, new_lines
 
-    def _confirm_push_and_finish(self, target: str, source: str) -> None:
+    def _confirm_push_and_finish(self, target: str, back: str) -> None:
         """Delegate to MergeWorkflow.confirm_push_and_finish()."""
-        self._merge_workflow.confirm_push_and_finish(target, source)
+        self._merge_workflow.confirm_push_and_finish(target, back)
 
     def _continue_merge(self) -> None:
         """Delegate to MergeWorkflow.continue_merge()."""

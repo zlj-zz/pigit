@@ -43,7 +43,7 @@ from .app_theme import (
     report_nonerror,
 )
 from .app_row_slots import pad_to_width, status_lane
-from pigit.termui.wcwidth_table import wcswidth
+from pigit.termui.wcwidth_table import truncate_by_width, wcswidth
 from .viewmodels.branch import IBranchViewModel
 from .viewmodels.base import ActionResult
 
@@ -63,6 +63,14 @@ class BranchPanel(OptionList):
     #: the remote prefix (`origin/main`), and git prefixes a local one with
     #: `heads/` when the two would otherwise read the same.
     HEAD_MARK = "*"
+    #: Marks a local branch that tracks a remote of the same name. The name
+    #: already sits on the left of the row, so printing `origin/<name>` again
+    #: only ate the width the branch name needed; an upstream with a different
+    #: name carries information and is still spelled out.
+    UPSTREAM_MARK = "\u2197"
+    #: Widest a differently named upstream may get, so it can never squeeze
+    #: the branch name off the row.
+    MAX_UPSTREAM_W = 24
     keymap_namespace = "branch"
     TAB_NAME = "Branch"
     tab_key = "3"
@@ -348,13 +356,22 @@ class BranchPanel(OptionList):
         self._show_new_branch_sheet()
 
     @bind_action(
-        "merge",
+        "merge_from",
         "m",
+        desc="Merge selected branch into current (requires clean worktree; may conflict)",
+        tip="Merge in",
+    )
+    def merge_from(self) -> None:
+        self._trigger_merge(into_current=True)
+
+    @bind_action(
+        "merge",
+        "M",
         desc="Merge current branch into selected (requires clean worktree; may conflict)",
-        tip="Merge",
+        tip="Merge out",
     )
     def merge(self) -> None:
-        self._trigger_merge()
+        self._trigger_merge(into_current=False)
 
     @bind_action("create_pull_request", "O", desc="Create pull request page in browser")
     def create_pull_request(self) -> None:
@@ -527,13 +544,56 @@ class BranchPanel(OptionList):
         self._band_cursor_row(left, is_cursor)
         return left, main, right
 
+    def _truncate_text(self, text: str, max_width: int) -> str:
+        """Cut a branch name in the middle, keeping its head and its tail.
+
+        Branch names share their heads (``feature/zev/``) and differ at the
+        tail, so the tail-only ellipsis from the base widget hides exactly the
+        part that tells two rows apart.
+        """
+        if max_width <= 0:
+            return ""
+        if wcswidth(text) <= max_width:
+            return text
+        if max_width == 1:
+            return "\u2026"
+        head = truncate_by_width(text, (max_width - 1) // 2)
+        tail_budget = max_width - 1 - wcswidth(head)
+        tail = ""
+        width = 0
+        for char in reversed(text):
+            char_w = wcswidth(char)
+            if width + char_w > tail_budget:
+                break
+            tail = char + tail
+            width += char_w
+        return head + "\u2026" + tail
+
+    def _upstream_label(self, branch) -> str:
+        """What the upstream is worth showing: a mark, or its name.
+
+        ``origin/<branch>`` repeats the row's own name, so a mark says the
+        same thing in one column. A differently named upstream -- a branch
+        tracking ``origin/main`` -- is the one case the name is real
+        information, and it is cut so it cannot push the branch name aside.
+        """
+        name = branch.upstream_name
+        if name.endswith("/" + branch.name):
+            return self.UPSTREAM_MARK
+        if wcswidth(name) <= self.MAX_UPSTREAM_W:
+            return name
+        return truncate_by_width(name, self.MAX_UPSTREAM_W - 1) + "\u2026"
+
     def _right_segments(self, branch) -> list[Segment]:
         """The metadata column: upstream, tracking counts, then the date."""
         right: list[Segment] = []
         if not branch.is_remote:
             if branch.upstream_name:
                 right.append(
-                    Segment(branch.upstream_name, fg=self.presentation_fg("muted"))
+                    Segment(
+                        self._upstream_label(branch),
+                        fg=self.presentation_fg("muted"),
+                    )
                 )
             ahead = branch.ahead if branch.ahead != "?" else ""
             behind = branch.behind if branch.behind != "?" else ""
@@ -587,34 +647,64 @@ class BranchPanel(OptionList):
 
         self._alert_dialog.alert(text, on_result, kind=FeedbackKind.ERROR)
 
-    def _trigger_merge(self) -> None:
-        """Validate constraints and emit merge request via callback."""
+    def _trigger_merge(self, *, into_current: bool) -> None:
+        """Validate constraints and emit the merge request in either direction.
+
+        Args:
+            into_current: True to bring the selected branch into the current
+                one, False to move the current branch into the selected one.
+        """
         if not self.branches:
             return
         branch = self.branches[self.curr_no]
-        if branch.is_remote:
+        current = self._vm.current_branch()
+        if not current:
+            # Detached HEAD: there is no branch to merge into, and an empty
+            # target would fail the checkout *after* the direction checks, which
+            # is the one place a merge could move HEAD to the wrong branch.
             show_toast(
-                "Cannot merge into remote branch",
-                duration=2.0,
+                "Detached HEAD — check out a branch first",
+                duration=2.5,
                 kind=FeedbackKind.WARNING,
             )
             return
-        if branch.is_head:
-            show_toast(
-                "Already on this branch", duration=1.5, kind=FeedbackKind.WARNING
-            )
-            return
+        if into_current:
+            # A remote ref is a legal source here -- merging ``origin/main``
+            # into a local branch is the whole point -- but not a legal target.
+            if branch.name == current:
+                show_toast(
+                    "Already on this branch", duration=1.5, kind=FeedbackKind.WARNING
+                )
+                return
+        else:
+            if branch.is_remote:
+                show_toast(
+                    "Cannot merge into remote branch",
+                    duration=2.0,
+                    kind=FeedbackKind.WARNING,
+                )
+                return
+            if branch.is_head:
+                show_toast(
+                    "Already on this branch", duration=1.5, kind=FeedbackKind.WARNING
+                )
+                return
         ok, msg = self._vm.can_merge()
         if not ok:
             show_toast(msg, duration=2.0, kind=FeedbackKind.WARNING)
             return
-        source = self._vm.current_branch()
-        target = branch.name
+        source, target = (
+            (branch.name, current) if into_current else (current, branch.name)
+        )
+        # ``back`` is the branch the user stands on and where the workflow
+        # returns: merging out checks the current branch out again, merging in
+        # never leaves it.
         self.emit(
             EventType("action_requested"),
             cmd="merge",
             source=source,
             target=target,
+            back=current,
         )
 
     def _trigger_rebase(self) -> None:

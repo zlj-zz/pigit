@@ -48,10 +48,13 @@ class ColorHelpFormatter(HelpFormatter):
 
         super().__init__(prog, indent_increment, max_help_position, width)
 
-    def _set_color(self, color):
+    def _set_color(self, color, *, file=None):
         """Record the color state; argparse disables it for the registration-
         time ``prog`` computation so plain text is returned there."""
-        super()._set_color(color)
+        if file is None:
+            super()._set_color(color)
+        else:
+            super()._set_color(color, file=file)
         self._pigit_color = color
 
     def _format_usage(

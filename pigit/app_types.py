@@ -105,11 +105,38 @@ class GraphRow:
     until that lane closes, at which point the column may be reused later.
 
     `closed_lanes` / `opened_lanes` are always > `commit_lane` by construction,
-    so the renderer can use a single direction of curve glyphs.
+    so the renderer can use a single direction of curve glyphs. Both are read
+    from the lanes rather than stored: a second copy of the same fact is a
+    second thing that can disagree with it.
     """
 
     lanes_before: list[str | None]
     commit_lane: int
-    closed_lanes: list[int]
-    opened_lanes: list[int]
     lanes_after: list[str | None]
+
+    @property
+    def closed_lanes(self) -> list[int]:
+        """Lanes expecting this commit besides its own."""
+        before = self.lanes_before
+        if self.commit_lane >= len(before):
+            return []
+        sha = before[self.commit_lane]
+        if sha is None:
+            return []
+        return [
+            i
+            for i, expected in enumerate(before)
+            if expected == sha and i != self.commit_lane
+        ]
+
+    @property
+    def opened_lanes(self) -> list[int]:
+        """Lanes opened on this row for the commit's extra parents."""
+        before = self.lanes_before
+        return [
+            i
+            for i, expected in enumerate(self.lanes_after)
+            if expected is not None
+            and i != self.commit_lane
+            and (i >= len(before) or before[i] is None)
+        ]

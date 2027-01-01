@@ -317,3 +317,37 @@ def test_switch_repo_invalid_path_disposes_session():
     toast.assert_called()
     assert app._session.repo_path == "/repo/a"
     # The unresolved session's VMs were disposed (build-side dispose).
+
+
+def test_branch_conflict_state_persists_the_branch_to_return_to(tmp_path):
+    from pigit.app_header_state import HeaderState
+    from pigit.app_merge_state import MergeStateStore
+    from pigit.app_theme import THEME
+
+    git_dir = tmp_path / "c.git"
+    git_dir.mkdir()
+    store = MergeStateStore(
+        HeaderState(THEME), get_git_dir=Mock(return_value=str(git_dir))
+    )
+
+    store.set_branch_conflict("feature", "main", "main")
+
+    saved = store.load()
+    assert saved["back"] == "main"
+    assert saved["target"] == "main"
+
+
+def test_branch_conflict_without_a_back_branch_returns_to_the_source(tmp_path):
+    from pigit.app_header_state import HeaderState
+    from pigit.app_merge_state import MergeStateStore
+    from pigit.app_theme import THEME
+
+    git_dir = tmp_path / "d.git"
+    git_dir.mkdir()
+    store = MergeStateStore(
+        HeaderState(THEME), get_git_dir=Mock(return_value=str(git_dir))
+    )
+
+    store.set_branch_conflict("feature", "main")
+
+    assert store.load()["back"] == "feature"

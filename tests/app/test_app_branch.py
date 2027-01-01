@@ -14,6 +14,8 @@ from pigit.app_branch import BranchPanel
 from pigit.git.model import Branch
 from pigit.termui import FeedbackKind
 from pigit.termui.reactive import Signal
+from pigit.termui.surface import Surface
+from pigit.termui.wcwidth_table import wcswidth
 from pigit.viewmodels.base import ActionResult
 from pigit.viewmodels.branch import IBranchViewModel
 
@@ -31,13 +33,53 @@ def _panel_with(branches: list[Branch]) -> BranchPanel:
     return panel
 
 
-def test_describe_row_shows_upstream_name():
+def test_a_same_named_upstream_is_a_mark_not_a_name():
     panel = _panel_with(
         [Branch("bug-fix", "0", "0", True, upstream_name="origin/bug-fix")]
     )
     _left, _main, right = panel.describe_row(0, is_cursor=False)
     text = "".join(seg.text for seg in right)
-    assert "origin/bug-fix" in text
+    assert BranchPanel.UPSTREAM_MARK in text
+    assert "origin/bug-fix" not in text
+
+
+def test_a_differently_named_upstream_keeps_its_name():
+    panel = _panel_with(
+        [Branch("bug-fix", "0", "0", True, upstream_name="origin/main")]
+    )
+    _left, _main, right = panel.describe_row(0, is_cursor=False)
+    text = "".join(seg.text for seg in right)
+    assert "origin/main" in text
+
+
+def test_a_long_differently_named_upstream_is_cut_to_its_cap():
+    name = "origin/" + "feature/" * 6 + "customer-level-sync"
+    panel = _panel_with([Branch("bug-fix", "0", "0", True, upstream_name=name)])
+    _left, _main, right = panel.describe_row(0, is_cursor=False)
+    text = "".join(seg.text for seg in right)
+    label = panel._upstream_label(panel.branches[0])
+    assert label.startswith("origin/")
+    assert label.endswith("\u2026")
+    assert text.startswith(label)
+    assert wcswidth(label) == BranchPanel.MAX_UPSTREAM_W
+
+
+# A long same-named upstream no longer widens the metadata block, so the
+# branch name keeps the row.
+def test_the_metadata_block_stays_narrow_with_long_names():
+    panel = _panel_with(
+        [
+            Branch(
+                "feature/zev/customer-level-sync",
+                "0",
+                "0",
+                True,
+                upstream_name="origin/feature/zev/customer-level-sync",
+            )
+        ]
+    )
+
+    assert panel._max_right_w < 20
 
 
 def test_describe_row_omits_upstream_when_unset():
@@ -249,3 +291,152 @@ def test_copy_name_is_bound_to_shift_y():
 
     keys = {b.action: b.keys for b in collect_action_bindings(BranchPanel)}
     assert keys["copy_name"] == ("Y",)
+
+
+# ---- merge direction ----
+
+
+def _merge_request(panel: BranchPanel) -> list[dict]:
+    """Capture the ``action_requested`` events the panel emits."""
+    emitted: list[dict] = []
+    panel.emit = lambda _action, **data: emitted.append(data)  # type: ignore[method-assign]
+    return emitted
+
+
+def test_m_brings_the_selected_branch_into_the_current_one():
+    panel = _panel_with(
+        [Branch("main", "0", "0", True), Branch("feature", "0", "0", False)]
+    )
+    panel.curr_no = 1
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    panel.merge_from()
+
+    assert emitted == [
+        {"cmd": "merge", "source": "feature", "target": "main", "back": "main"}
+    ]
+
+
+def test_m_can_bring_a_remote_branch_in():
+    """A remote ref is legal as a source: merging ``origin/main`` in is the
+    point of the key, while merging *into* a remote ref is not."""
+    panel = _panel_with(
+        [
+            Branch("main", "0", "0", True),
+            Branch("origin/topic", "0", "0", False, is_remote=True),
+        ]
+    )
+    panel.curr_no = 1
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    panel.merge_from()
+
+    assert emitted[0]["source"] == "origin/topic"
+
+
+def test_m_on_the_current_branch_warns_instead_of_merging():
+    panel = _panel_with([Branch("main", "0", "0", True)])
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    with patch("pigit.app_branch.show_toast") as toast:
+        panel.merge_from()
+
+    assert emitted == []
+    assert "Already on this branch" in toast.call_args[0][0]
+
+
+def test_shift_m_moves_the_current_branch_into_the_selected_one():
+    panel = _panel_with(
+        [Branch("main", "0", "0", True), Branch("feature", "0", "0", False)]
+    )
+    panel.curr_no = 1
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    panel.merge()
+
+    assert emitted == [
+        {"cmd": "merge", "source": "main", "target": "feature", "back": "main"}
+    ]
+
+
+def test_shift_m_still_refuses_a_remote_target():
+    panel = _panel_with(
+        [
+            Branch("main", "0", "0", True),
+            Branch("origin/topic", "0", "0", False, is_remote=True),
+        ]
+    )
+    panel.curr_no = 1
+    panel._vm.current_branch.return_value = "main"
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    with patch("pigit.app_branch.show_toast"):
+        panel.merge()
+
+    assert emitted == []
+
+
+def test_m_on_a_detached_head_warns_instead_of_merging():
+    """With no current branch the target would be empty, and the failing
+    checkout would be repaired by switching to the branch being merged *from*."""
+    panel = _panel_with([Branch("feature", "0", "0", False)])
+    panel._vm.current_branch.return_value = ""
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    with patch("pigit.app_branch.show_toast") as toast:
+        panel.merge_from()
+
+    assert emitted == []
+    assert "Detached HEAD" in toast.call_args[0][0]
+
+
+def test_shift_m_on_a_detached_head_warns_too():
+    panel = _panel_with([Branch("feature", "0", "0", False)])
+    panel._vm.current_branch.return_value = ""
+    panel._vm.can_merge.return_value = (True, "")
+    emitted = _merge_request(panel)
+
+    with patch("pigit.app_branch.show_toast") as toast:
+        panel.merge()
+
+    assert emitted == []
+    assert "Detached HEAD" in toast.call_args[0][0]
+
+
+# ── A narrow row cuts the branch name in the middle ──
+
+
+def test_a_narrow_row_keeps_the_head_and_the_tail_of_a_branch_name():
+    panel = _panel_with([Branch("feature/zev/customer-level-sync", "0", "0", True)])
+    surface = Surface(24, 1)
+    left, main, right = panel.describe_row(0, is_cursor=False)
+    panel._draw_row_layout(surface, 0, left, main, right)
+
+    line = surface.lines()[0]
+    assert "feature" in line
+    assert "sync" in line
+    assert "…" in line
+    assert wcswidth(line) <= 24
+
+
+def test_truncation_fits_every_width_from_one_to_the_full_name():
+    panel = _panel_with([Branch("x", "0", "0", True)])
+    name = "feature/zev/customer-level-sync"
+
+    for max_width in range(1, wcswidth(name) + 2):
+        cut = panel._truncate_text(name, max_width)
+        assert wcswidth(cut) <= max_width
+        if max_width >= wcswidth(name):
+            assert cut == name
+        else:
+            assert "…" in cut

@@ -63,16 +63,17 @@ class MergeStateStore:
         state = {
             "source": _UPSTREAM_SOURCE,
             "target": target,
+            "back": target,
             "mode": _PULL_MODE,
         }
         self.set_state(state)
-        self.save(_UPSTREAM_SOURCE, target, mode=_PULL_MODE)
+        self.save(_UPSTREAM_SOURCE, target, mode=_PULL_MODE, back=target)
 
-    def set_branch_conflict(self, source: str, target: str) -> None:
+    def set_branch_conflict(self, source: str, target: str, back: str = "") -> None:
         """Record branch-merge conflict state and persist to disk."""
-        state = {"source": source, "target": target}
+        state = {"source": source, "target": target, "back": back or source}
         self.set_state(state)
-        self.save(source, target)
+        self.save(source, target, back=back)
 
     def clear(self) -> None:
         """Clear in-memory state, header merge_target, and on-disk snapshot."""
@@ -80,7 +81,12 @@ class MergeStateStore:
         self._clear_disk()
 
     def save(
-        self, source: str, target: str, *, mode: str = _DEFAULT_BRANCH_MODE
+        self,
+        source: str,
+        target: str,
+        *,
+        mode: str = _DEFAULT_BRANCH_MODE,
+        back: str = "",
     ) -> None:
         """
         Persist merge session metadata under the git directory.
@@ -89,11 +95,19 @@ class MergeStateStore:
             source: Merge source ref (branch name or upstream marker).
             target: Merge target branch name.
             mode: Workflow mode (``branch`` or ``pull``).
+            back: Branch to return to when the merge sequence ends; defaults
+                to *source*, which is where the one-directional flow started.
         """
         try:
             with open(self._state_path(), "w") as file_handle:
                 json.dump(
-                    {"source": source, "target": target, "mode": mode}, file_handle
+                    {
+                        "source": source,
+                        "target": target,
+                        "mode": mode,
+                        "back": back or source,
+                    },
+                    file_handle,
                 )
         except Exception:
             pass
@@ -112,7 +126,8 @@ class MergeStateStore:
             return None
         if not isinstance(data, dict):
             return None
-        # Older files omit mode; treat as branch-merge workflow.
+        # Older files omit mode; treat as branch-merge workflow. They also
+        # omit back, where the sequence always returned to the source branch.
         data.setdefault("mode", _DEFAULT_BRANCH_MODE)
         return data
 
@@ -174,6 +189,7 @@ class MergeStateStore:
         return {
             "source": _UPSTREAM_SOURCE,
             "target": target,
+            "back": target,
             "mode": _PULL_MODE,
         }
 

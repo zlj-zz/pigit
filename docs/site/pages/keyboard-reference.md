@@ -72,7 +72,8 @@ Push stash from **Status** with ++s++ (optional message prompt).
 | ++enter++ | Show commits without checkout |
 | ++c++ | Checkout |
 | ++n++ | New branch |
-| ++m++ | Merge current into selected |
+| ++m++ | Merge selected into current (a remote ref is fine) |
+| ++shift+m++ | Merge current into selected |
 | ++r++ | Interactive rebase onto selected branch |
 | ++shift+r++ | Rename |
 | ++d++ | Delete |
@@ -150,6 +151,22 @@ While a sequencer is active, palette entries such as `continue-merge`,
 | ++g++ / ++b++ | Mark current commit good / bad |
 | ++r++ | Reset bisect |
 | ++esc++ / `@` | Close |
+
+## Workspace overview (++6++)
+
+Only in workspace mode, where a `.pigit-workspace.toml` names the member
+repositories. Every changed file of every member gets a row; the list scrolls.
+
+| Key | Action |
+|-----|--------|
+| ++j++ / ++k++ | Move the cursor |
+| ++z++ | Fold or unfold this repository section |
+| ++shift+z++ | Fold or unfold every repository section |
+| ++enter++ | Open the repository under the cursor |
+| ++r++ | Re-read every repository's status now |
+| ++shift+y++ | Copy the row's absolute path |
+| ++ctrl+p++ | Diff preview of the row under the cursor |
+| ++question++ | Help |
 
 ## Worktree picker
 

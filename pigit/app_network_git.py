@@ -7,6 +7,7 @@ Date: 2026-08-24
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -33,6 +34,49 @@ class NetworkGitOutcome:
     ok: bool
     message: str = ""
     conflict: bool = False
+    #: git's stdout on success -- what a pull changed, or that nothing had.
+    detail: str = ""
+
+
+#: git's own words for "the remote had nothing for you".
+_UP_TO_DATE = ("already up to date", "everything up-to-date")
+#: `` 3 files changed, 12 insertions(+), 2 deletions(-)`` -- the tail of a pull.
+_DIFFSTAT_RE = re.compile(r"\d+ files? changed[^\n]*")
+#: ``   abc1234..def5678  dev -> dev`` -- what a push reports, range included:
+#: both sides of the arrow are named after the local branch.
+_REF_UPDATE_RE = re.compile(r"\w+\.\.\w+\s+[\w./-]+ -> [\w./-]+")
+
+
+def _moved(output: str) -> bool:
+    """True when git's report says something happened.
+
+    The inverse is the case worth colouring differently: "already up to date"
+    is a successful command that changed nothing, so its toast is neutral
+    rather than a success.
+    """
+    text = output.strip()
+    return bool(text) and not any(phrase in text.lower() for phrase in _UP_TO_DATE)
+
+
+def _sync_summary(action: str, output: str) -> str:
+    """One line saying whether a push/pull moved anything, and how much.
+
+    A toast holds a line, and git's output is a page: the diffstat, the ref
+    update and "already up to date" are the three facts worth keeping. That
+    last one matters most -- it is the answer to "was there anything on the
+    remote", which is not something the panels show.
+    """
+    text = output.strip()
+    if not _moved(text):
+        return (
+            "Pull: already up to date" if action == "pull" else "Push: nothing to push"
+        )
+    match = (
+        _REF_UPDATE_RE.search(text) if action == "push" else _DIFFSTAT_RE.search(text)
+    )
+    if match:
+        return f"{action.capitalize()}ed: {match.group(0).strip().replace('  ', ' ')}"
+    return f"{action.capitalize()}: done"
 
 
 class NetworkGit:
@@ -199,7 +243,7 @@ class NetworkGit:
     def _start(
         self,
         action: str,
-        op: Callable[[GitApi], None],
+        op: Callable[[GitApi], str],
         *,
         on_complete: Callable[[], None] | None,
     ) -> None:
@@ -212,8 +256,7 @@ class NetworkGit:
 
         def work() -> NetworkGitOutcome:
             try:
-                op(self._get_git())
-                return NetworkGitOutcome(ok=True)
+                return NetworkGitOutcome(ok=True, detail=op(self._get_git()))
             except GitError as exc:
                 msg = str(exc)
                 return NetworkGitOutcome(
@@ -239,9 +282,10 @@ class NetworkGit:
                 )
                 return
             show_toast(
-                f"Git {action} completed",
-                duration=1.5,
-                kind=FeedbackKind.SUCCESS,
+                _sync_summary(action, outcome.detail),
+                duration=2.0,
+                # Nothing moved: git's own default chrome, not INFO blue.
+                kind=FeedbackKind.SUCCESS if _moved(outcome.detail) else None,
             )
             self._get_refresh_git_vms()
             self._get_schedule_reload_header()

@@ -3,6 +3,37 @@
 Release notes for **2.0.0 and later**. Older versions are in the repository
 [CHANGELOG.md](https://github.com/zlj-zz/pigit/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+### Bug Fixes
+
+- **`Ctrl+P` shows the diff preview on the workspace overview.** `toggle_side_preview()` already handled `WorkspacePanel`, the split pane already mounted the preview for that tab and the keyboard reference already listed the key there, but the panel had no binding, so the key fell through to nothing; it now toggles the same side preview the Status and Stash panels use.
+- **The branch panel marks a tracked branch instead of repeating its name.** Every local row printed its upstream beside it, and the metadata block was as wide as the longest upstream name, so on a split screen the branch names were cut to `feature/zev/cu…` while the redundant `origin/…` had room. A branch tracking `<remote>/<same name>` now shows a `↗` mark; a differently named upstream still shows its name, capped at `BranchPanel.MAX_UPSTREAM_W` so it cannot squeeze the branch name. When a row still runs out of room the name is cut in the middle (`feature/zev…-level-sync`), not at the tail: `feature/zev/` is the part neighbouring rows share and the tail is what tells them apart.
+- **The commit list no longer stops at 500 commits when a pinned ref is missing.** The stream that falls back from a dangling ref compared each batch against `_log_ref`, which the first batch had already moved to the resolved ref, so every batch after the first was dropped while the worker kept walking the rest of the history. The superseded check now compares against the ref the stream was started for.
+- **Switching repositories clears the Commit tab.** `set_vm()` rebound the ViewModel and refreshed without dropping the previous repo's commits, so between the switch and the first batch `c` cherry-picked an old sha onto the new repo and Enter asked the new repo for an old row's diff. The list, the caches and the cursor are reset with the session.
+- **A partial commit-body read no longer caches the missing commits as bodyless.** Only an entirely empty answer was retried; any sha git left out of a batch was stored as an empty body and never asked for again.
+- **A body that arrives under the cursor keeps the cursor on its sub-row.** The top-up restored the commit index but not the sub-row, so the cursor snapped back to the COMMIT row while reading; it also scrolls the row back into view, since the rows above it just grew.
+- **A streamed refresh keeps the cursor on its commit.** A refresh delivers the list in batches of 500 fresh rows, and `set_content` clamped a cursor sitting past the first batch's end; the cursor now follows its commit by sha (and its sub-row) once that commit lands, unless the reader has moved on in the meantime.
+- **The Commit panel stops reserving meta width it could not align.** The padding was added to the front of an already right-aligned block, so it moved no pixel while shrinking the subject column on every row by the longest author name.
+
+## 2.14.2 (2026-12-22)
+
+### Features
+
+- **`m` and `M` merge in either direction.** `m` used to be the only merge key, and it ran `git checkout` on the branch under the cursor, pulled it and merged the current branch into it -- a merge *out*, which then checked the old branch back out so the value of the key was easy to misread. It now takes the other direction as well: `m` merges the selected branch into the current one and stays there, `M` keeps the old behaviour, and both end on the branch the user was standing on. A remote ref is a legal source for `m` -- merging `origin/main` in is what the key is for -- but never a target. The command palette's `merge <branch>` follows the same rule instead of switching to the merged branch afterwards, and now runs the same guards as the key: a detached HEAD, the branch already checked out, or a dirty worktree each stop with a message instead of a failing checkout. The action id stays `branch.merge` (now on `M`) and the new direction is `branch.merge_from`, so a config that remapped `branch.merge` away from `m` and reused `m` for another action now has two actions on one key -- pigit reports that at startup rather than picking one. Both confirmations now say what they will do instead of asking a question that reads the same in either direction: the frame title names the direction (`⇄ Merge in` / `⇄ Merge out`, `↑ Push`), the body spells out `source → target`, the branch the sequence ends on, and what it runs, and the borders use the warning colour the sequencer confirms already had. The prompts say only what the sequence always does: the pull is skipped for a branch with no upstream.
+
+### Improvements
+
+- **A pull says whether the remote had anything for you.** `git pull` was run for its exit code: the app reported "Git pull completed" whatever happened, so `F` on an up-to-date branch looked exactly like `F` that brought twenty commits in, and the panels refreshed with no way to tell which. `GitApi.pull()` now returns git's own output, and the toast summarises it: `Already up to date` when there was nothing, the diffstat (`Pulled: 2 files changed, …`) when something came in. The two are coloured differently on purpose: a pull that found nothing changed nothing, so its toast carries no semantic colour at all. Push gets the same treatment, because it was opaque in the same way: `Push: nothing to push` or the ref update it sent.
+
+### Bug Fixes
+
+- **The overview lists every changed file instead of the first six.** A repository showed at most six file rows plus a `N more` line, and one past fifty changes started folded, so the files below that line existed nowhere in the list: the cursor could not land on them and `Ctrl+P` could not preview them. Every entry now gets a row and the list scrolls instead — `z` still folds a section by hand, which is now the only thing that hides a file. The parse-time cap of 200 paths per repository goes with it, since it was the second place the tail disappeared. Folding is now the only thing that hides a file, and it takes two keys: `z` folds the section under the cursor, the new `Z` folds or unfolds all of them, and a file row indents so its status letter starts in the repository's name column instead of under the fold arrow. `Y` copies the row's page: the repository path on a repo row, the file's absolute path on a file row -- absolute rather than the Status panel's relative path, because this page spans checkouts and a bare path would not say which one.
+
+### Removed
+
+- **`pigit -i` / `--information` and the `[info]` config section are gone.** The flag printed the repository's path, remote, branch and log head, which the TUI's header and Welcome sheet already show, and the command cost a `get_repo_desc` path in `GitApi` plus an `[info] repo_include` key that nothing else read. A config that still carries `[info]` now gets a warning naming the removed flag instead of being ignored in silence.
+
 ## 2.14.1 (2026-12-09)
 
 ### Improvements

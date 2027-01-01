@@ -45,7 +45,6 @@ def test_load():
     assert data.counter.show_invalid is True
     assert data.counter.show_icon is True
     assert data.counter.format == "simple"
-    assert data.info.repo_include == ["path", "remote"]
     assert data.repo.auto_append is False
     assert data.log.debug is True
     assert data.log.output is True
@@ -70,7 +69,6 @@ def test_default_values_when_no_config_file():
     data = c.get()
     assert data.counter.use_gitignore is True
     assert data.counter.format == "table"
-    assert data.info.repo_include == ["remote", "branch", "log"]
     assert data.repo.auto_append is True
     assert data.log.debug is False
     assert data.log.output is False
@@ -159,8 +157,8 @@ def test_toml_read_with_comments_and_inline_strings(tmp_path):
                 "# full line comment",
                 'version = "test"',
                 "",
-                "[info]",
-                'repo_include = ["path#hash", "remote"]',
+                "[app]",
+                'keybindings = { "status.stage" = "#" }',
             ]
         ),
         encoding="utf-8",
@@ -172,7 +170,7 @@ def test_toml_read_with_comments_and_inline_strings(tmp_path):
         auto_load=True,
     )
     data = c.get()
-    assert data.info.repo_include == ["path#hash", "remote"]
+    assert data.app.keybindings["status.stage"] == "#"
 
 
 def test_app_keybindings_nested_tables(tmp_path):
@@ -219,3 +217,13 @@ def test_legacy_tui_and_keybindings_sections_warn_and_are_ignored(tmp_path):
     assert data.app.keybindings == {}
     assert any("[tui]" in w for w in c._warnings)
     assert any("[app.keybindings]" in w for w in c._warnings)
+
+
+def test_the_retired_info_section_says_it_is_ignored(tmp_path):
+    config_path = tmp_path / "pigit-info.toml"
+    config_path.write_text('[info]\nrepo_include = ["path"]\n')
+
+    c = Config(str(config_path), version="test", auto_load=True)
+
+    assert not hasattr(c.get(), "info")
+    assert any("info" in w and "pigit -i" in w for w in c._warnings)
